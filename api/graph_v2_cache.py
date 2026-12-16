@@ -7,12 +7,14 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import gzip
 import json
+import os
 import random
 import time
 from typing import Awaitable, Callable, Literal
 
 
 CACHE_NAMESPACE = "graph-v2-projection-2"
+DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 CacheStatus = Literal["hit", "miss", "coalesced", "bypass"]
 
 
@@ -28,6 +30,7 @@ class GraphV2Cache:
         *,
         namespace: str = CACHE_NAMESPACE,
         max_entries: int = 200,
+        max_bytes: int = DEFAULT_MAX_BYTES,
         populated_ttl: float = 3600.0,
         empty_ttl: float = 600.0,
         partial_ttl: float = 60.0,
@@ -36,6 +39,7 @@ class GraphV2Cache:
     ) -> None:
         self.namespace = namespace
         self.max_entries = max_entries
+        self.max_bytes = max_bytes
         self.populated_ttl = populated_ttl
         self.empty_ttl = empty_ttl
         self.partial_ttl = partial_ttl
@@ -43,12 +47,14 @@ class GraphV2Cache:
         self.random_uniform = random_uniform
         self._entries: OrderedDict[str, _Entry] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[dict]] = {}
+        self._stored_bytes = 0
         self.hits = 0
         self.misses = 0
         self.coalesced = 0
         self.executions = 0
         self.bypasses = 0
         self.uncacheable = 0
+        self.oversized = 0
         self.evictions = 0
 
     @staticmethod
@@ -59,15 +65,21 @@ class GraphV2Cache:
     def clear(self) -> None:
         self._entries.clear()
         self._inflight.clear()
+        self._stored_bytes = 0
         self.hits = self.misses = self.coalesced = self.executions = 0
-        self.bypasses = self.uncacheable = self.evictions = 0
+        self.bypasses = self.uncacheable = self.oversized = self.evictions = 0
+
+    def _discard(self, key: str) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._stored_bytes -= len(entry.payload)
 
     def _lookup(self, key: str) -> dict | None:
         entry = self._entries.get(key)
         if entry is None:
             return None
         if entry.expires_at <= self.clock():
-            self._entries.pop(key, None)
+            self._discard(key)
             return None
         self._entries.move_to_end(key)
         return json.loads(gzip.decompress(entry.payload))
@@ -89,13 +101,24 @@ class GraphV2Cache:
         # value that positive jitter may extend beyond 60 seconds.
         ttl = min(base, jittered) if partial else jittered
         encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+        compressed = gzip.compress(encoded, compresslevel=1)
+        self._discard(key)
+        if len(compressed) > self.max_bytes:
+            # One response larger than the whole budget is served but never
+            # retained; storing it would evict every other entry.
+            self.oversized += 1
+            return
         self._entries[key] = _Entry(
-            payload=gzip.compress(encoded, compresslevel=1),
+            payload=compressed,
             expires_at=self.clock() + ttl,
         )
-        self._entries.move_to_end(key)
-        while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
+        self._stored_bytes += len(compressed)
+        while (
+            len(self._entries) > self.max_entries
+            or self._stored_bytes > self.max_bytes
+        ):
+            _, evicted = self._entries.popitem(last=False)
+            self._stored_bytes -= len(evicted.payload)
             self.evictions += 1
 
     @staticmethod
@@ -177,6 +200,9 @@ class GraphV2Cache:
         return {
             "cache_namespace": self.namespace,
             "entries": len(self._entries),
+            "max_entries": self.max_entries,
+            "stored_bytes": self._stored_bytes,
+            "max_bytes": self.max_bytes,
             "inflight": len(self._inflight),
             "hits": self.hits,
             "misses": self.misses,
@@ -185,8 +211,18 @@ class GraphV2Cache:
             "backend_executions_avoided": self.hits + self.coalesced,
             "bypasses": self.bypasses,
             "uncacheable_responses": self.uncacheable,
+            "oversized_responses": self.oversized,
             "evictions": self.evictions,
         }
 
 
-graph_v2_cache = GraphV2Cache()
+def _env_max_bytes(name: str) -> int:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_BYTES
+    return value if value > 0 else DEFAULT_MAX_BYTES
+
+
+graph_v2_cache = GraphV2Cache(max_bytes=_env_max_bytes("GRAPH_V2_CACHE_MAX_BYTES"))
