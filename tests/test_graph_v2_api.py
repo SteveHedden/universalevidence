@@ -2657,6 +2657,88 @@ def test_graph_cache_retries_transient_source_failures():
     assert cache.stats()["uncacheable_responses"] == 2
 
 
+def _sized_graph_payload(label: str) -> dict:
+    return {
+        "nodes": [],
+        "edges": [{"kind": "evidence", "label": label}],
+        "meta": {"sources": {}},
+    }
+
+
+def _stored_size(payload: dict) -> int:
+    probe = GraphV2Cache()
+    probe._store("probe", payload)
+    return probe.stats()["stored_bytes"]
+
+
+def test_graph_cache_evicts_oldest_entries_beyond_byte_limit():
+    payloads = [_sized_graph_payload(f"edge-{index}") for index in range(3)]
+    sizes = [_stored_size(payload) for payload in payloads]
+    cache = GraphV2Cache(max_entries=100, max_bytes=sizes[1] + sizes[2])
+
+    for index, payload in enumerate(payloads):
+
+        async def execute(payload=payload):
+            return payload
+
+        asyncio.run(cache.get_or_execute({"condition": f"{ROOT}-{index}"}, execute))
+
+    stats = cache.stats()
+    assert stats["entries"] == 2
+    assert stats["evictions"] == 1
+    assert stats["stored_bytes"] == sizes[1] + sizes[2]
+    assert stats["stored_bytes"] <= stats["max_bytes"]
+    assert cache._lookup(cache.canonical_key({"condition": f"{ROOT}-0"})) is None
+    assert cache._lookup(cache.canonical_key({"condition": f"{ROOT}-2"})) == payloads[2]
+
+
+def test_graph_cache_serves_but_does_not_retain_oversized_response():
+    payload = _sized_graph_payload("too large")
+    cache = GraphV2Cache(max_bytes=_stored_size(payload) - 1)
+    calls = 0
+
+    async def execute():
+        nonlocal calls
+        calls += 1
+        return payload
+
+    first = asyncio.run(cache.get_or_execute({"condition": ROOT}, execute))
+    second = asyncio.run(cache.get_or_execute({"condition": ROOT}, execute))
+
+    assert first == second == payload
+    assert calls == 2
+    stats = cache.stats()
+    assert stats["entries"] == 0
+    assert stats["stored_bytes"] == 0
+    assert stats["oversized_responses"] == 2
+    assert stats["evictions"] == 0
+
+
+def test_graph_cache_byte_count_follows_replacement_expiry_and_clear():
+    now = [0.0]
+    cache = GraphV2Cache(
+        populated_ttl=60,
+        clock=lambda: now[0],
+        random_uniform=lambda _low, _high: 0.0,
+    )
+    key = cache.canonical_key({"condition": ROOT})
+    small = _sized_graph_payload("a")
+    large = _sized_graph_payload("a much longer label " * 20)
+
+    cache._store(key, small)
+    cache._store(key, large)
+    assert cache.stats()["entries"] == 1
+    assert cache.stats()["stored_bytes"] == _stored_size(large)
+
+    now[0] = 61.0
+    assert cache._lookup(key) is None
+    assert cache.stats()["stored_bytes"] == 0
+
+    cache._store(key, small)
+    cache.clear()
+    assert cache.stats()["stored_bytes"] == 0
+
+
 def test_graph_cache_uses_short_ttl_for_sound_budget_limited_partials():
     now = [0.0]
     cache = GraphV2Cache(
