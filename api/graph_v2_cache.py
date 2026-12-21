@@ -104,7 +104,9 @@ class GraphV2Cache:
 
         Deterministic graph/node caps and explicit source budget exhaustion are
         sound lower bounds. Transient source failures are intentionally retried
-        instead of being retained for even the partial TTL.
+        instead of being retained for even the partial TTL. So is a source
+        dropped whole at a deadline (``deadline_exceeded``): a cold process or
+        a slow registry produces it, and the next execution may be complete.
         """
         meta = payload.get("meta") or {}
         if meta.get("sound") is False:
@@ -112,6 +114,7 @@ class GraphV2Cache:
         sources = meta.get("sources") or {}
         return all(
             source.get("status") in {"included", "excluded"}
+            and not source.get("deadline_exceeded")
             and source.get("reason")
             in {
                 None,
