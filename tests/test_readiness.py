@@ -268,6 +268,42 @@ def test_vocabulary_root_override_must_hold_the_taxonomy():
     assert world.evaluate().ready
 
 
+def test_study_project_store_is_all_or_nothing():
+    world = World()
+    assert by_name(world.evaluate())["store:study-projects"] == rd.Check(
+        "store:study-projects", rd.SKIPPED, "not_configured")
+    # Naming a root makes the store required.
+    world.env["UE_STUDY_PROJECT_ROOT"] = "/synthetic/projects"
+    assert failed(world.evaluate()) == {"store:study-projects": "head_missing"}
+    for head in rd.STUDY_PROJECT_HEADS:
+        world.files["/synthetic/projects/" + head] = "{}"
+    assert world.evaluate().ready
+    # A half-present store under the default root is a failure, not "off".
+    world = World()
+    world.files[rd.STUDY_PROJECT_HEADS[0]] = "{}"
+    assert failed(world.evaluate()) == {"store:study-projects": "head_missing"}
+    world.files[rd.STUDY_PROJECT_HEADS[1]] = "{truncated"
+    assert failed(world.evaluate()) == {"store:study-projects": "head_invalid_json"}
+
+
+def test_optional_secrets_report_presence_only():
+    world = World()
+    checks = by_name(world.evaluate())
+    assert checks["setting:GRAPH_EDGE_TOKEN_SECRET"] == rd.Check("setting:GRAPH_EDGE_TOKEN_SECRET", rd.PASS, "set")
+    assert checks["setting:IATI_API_KEY"] == rd.Check("setting:IATI_API_KEY", rd.SKIPPED, "not_configured")
+
+
+def test_setting_paths_resolve_like_their_consumers(tmp_path, monkeypatch):
+    """Registry paths are repository-relative; a setting's path is used as given."""
+    assert ready_route._resolve("vocabularies/states.ttl") == REPO_ROOT / "vocabularies/states.ttl"
+    assert ready_route._file_size("vocabularies/states.ttl") > 0
+    (tmp_path / "store.ttl").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert ready_route._resolve("store.ttl") == Path("store.ttl")
+    assert ready_route._file_size("store.ttl") == 1
+    assert ready_route._file_size("absent.ttl") is None
+
+
 # -- Fuseki ----------------------------------------------------------------
 
 def test_unreachable_fuseki_fails_every_store_check_without_more_queries():
@@ -445,38 +481,187 @@ def test_compact_graph_rule_matches_the_query_code():
     assert "c:Result; c:row ?row; c:study ?study" in rd.compact_results_query(COMPACT)
 
 
+# -- the queries, run by a real SPARQL engine ------------------------------
+
+def synthetic_store():
+    from rdflib import Dataset, Literal, Namespace, RDF, URIRef
+
+    ue, skos = Namespace(rd.UE_ONTOLOGY), Namespace(rd.SKOS)
+    compact, ex = Namespace(rd.COMPACT_VOCABULARY), Namespace("https://example.org/vocab/")
+    store = Dataset()
+    taxonomy = store.graph(URIRef(TAXONOMY))
+    taxonomy.add((ex.SyntheticState, RDF.type, ue.State))
+    taxonomy.add((ex.SyntheticState, skos.prefLabel, Literal('Synthetic "quoted" state', lang="en")))
+    taxonomy.add((ex.entry1, RDF.type, ue.CrosswalkEntry))
+    taxonomy.add((ex.entry1, ue.rawText, Literal("ctgov-location:v1|synthetic")))
+    taxonomy.add((ex.entry1, skos.exactMatch, ex.SyntheticState))
+    registry = store.graph(URIRef(REGISTRY_A))
+    for index in range(7):
+        registry.add((ex[f"study{index}"], ex.title, Literal(f"Synthetic study {index}")))
+    results = store.graph(URIRef(COMPACT))
+    results.add((ex.result1, RDF.type, compact.Result))
+    results.add((ex.result1, compact.row, Literal("{}")))
+    results.add((ex.result1, compact.study, ex.study1))
+    results.add((ex.study1, compact.metadata, Literal("{}")))
+    # A graph with triples but none of the shapes the queries need.
+    store.graph(URIRef(REGISTRY_B)).add((ex.other, ex.title, Literal("unrelated")))
+
+    def run_query(query, timeout):
+        result = store.query(query)
+        if result.type == "ASK":
+            return {"boolean": bool(result.askAnswer)}
+        return {"results": {"bindings": [
+            {str(var): {"value": str(row[var])} for var in result.vars} for row in result]}}
+
+    return run_query
+
+
+def test_generated_queries_parse_and_mean_what_the_checks_assume():
+    run = synthetic_store()
+    ask = lambda query: run(query, 1.0)["boolean"]
+    count = lambda graph, limit: int(
+        run(rd.bounded_count_query(graph, limit), 1.0)["results"]["bindings"][0]["n"]["value"])
+    missing = "https://example.org/graph/synthetic-never-loaded"
+    state = "https://example.org/vocab/SyntheticState"
+
+    assert ask(rd.reachable_query()) is True
+    assert ask(rd.graph_nonempty_query(TAXONOMY)) is True
+    assert ask(rd.graph_nonempty_query(missing)) is False
+    # The count stops at the limit and reports the true size below it.
+    assert count(REGISTRY_A, 5) == 5
+    assert count(REGISTRY_A, 100) == 7
+    assert count(missing, 100) == 0
+    assert ask(rd.compact_results_query(COMPACT)) is True
+    assert ask(rd.compact_results_query(REGISTRY_B)) is False
+    assert ask(rd.crosswalk_entries_query(TAXONOMY)) is True
+    assert ask(rd.crosswalk_entries_query(REGISTRY_B)) is False
+    assert ask(rd.state_concepts_query(TAXONOMY)) is True
+    assert ask(rd.state_concepts_query(REGISTRY_B)) is False
+    assert ask(rd.ctgov_location_crosswalk_query(TAXONOMY)) is True
+    assert ask(rd.ctgov_location_crosswalk_query(REGISTRY_B)) is False
+    assert ask(rd.concept_label_query(TAXONOMY, state, 'Synthetic "quoted" state')) is True
+    assert ask(rd.concept_label_query(TAXONOMY, state, "Synthetic state")) is False
+    assert ask(rd.concept_label_query(REGISTRY_B, state, 'Synthetic "quoted" state')) is False
+
+
+def test_evaluation_against_a_real_engine():
+    """End to end over the in-memory store: ready, then each content failure."""
+    run = synthetic_store()
+
+    def evaluate(world, graphs=None):
+        return rd.evaluate(env=world.env, graphs=graphs or {"taxonomy": TAXONOMY, "aea": REGISTRY_A},
+                           file_size=world.file_size, read_text=world.read_text, run_query=run)
+
+    good = {"schema": "ue-readiness-expectations-v1",
+            "graphs": [{"iri": REGISTRY_A, "min_triples": 7}],
+            "concepts": [{"iri": "https://example.org/vocab/SyntheticState",
+                          "label": 'Synthetic "quoted" state'}]}
+    assert failed(evaluate(World().with_expectations(good))) == {}
+
+    short = {**good, "graphs": [{"iri": REGISTRY_A, "min_triples": 8}]}
+    assert failed(evaluate(World().with_expectations(short))) == {
+        "expectation:graph[0]": "below_minimum_triples"}
+    relabelled = {**good, "concepts": [{"iri": "https://example.org/vocab/SyntheticState", "label": "Other"}]}
+    assert failed(evaluate(World().with_expectations(relabelled))) == {
+        "expectation:concept[0]": "concept_or_label_not_found"}
+
+    world = World()
+    world.env["UE_COMPACT_RESULTS_GRAPH"] = "https://universalevidence.com/graph/synthetic-never-loaded"
+    assert failed(evaluate(world)) == {"graph:compact-results": "graph_missing_or_no_readable_results"}
+    # Reachable, populated with something, but not a taxonomy.
+    assert failed(evaluate(World(), {"taxonomy": REGISTRY_B, "aea": REGISTRY_A})) == {
+        "graph:taxonomy:states": "no_state_concepts",
+        "graph:taxonomy:crosswalk": "no_crosswalk_entries",
+        "graph:taxonomy:ctgov-location-crosswalk": "no_contextual_location_entries",
+    }
+    assert failed(evaluate(World(), {"taxonomy": TAXONOMY, "aea": "https://example.org/graph/synthetic-never-loaded"})) == {
+        "graph:aea": "graph_empty_or_missing"}
+
+
 # -- registry drift --------------------------------------------------------
 
-# Offline tools (loaders, publishers, review pipelines) that the API never imports.
-OFFLINE_SCRIPTS = {
-    "load_fuseki.py", "publish_crosswalks_to_r2.py", "organization_followups.py", "study_projects.py",
-    "export_compact_results.py", "package_result_assets.py", "migrate_legacy_enrichment.py",
-    "generate_dependency_notices.py", "generate_discovery.py", "fetch_isrctn.py", "refresh_sitemap.py",
-    "report_result_semantics.py", "analyze_cache_measurements.py", "query_v2_canary.py",
-    "local_query_concurrency_sweep.py", "live_api_concurrency_sweep.py", "rdf_store.py",
-    "reviewed_snapshot.py", "iati_crosswalk.py", "result_crosswalk.py",
+def runtime_modules():
+    """api/ plus every scripts/ module it can import, including imports made
+    inside functions.  Built from the code so a new import cannot hide."""
+    import ast
+
+    scripts = {path.stem: path for path in (REPO_ROOT / "scripts").glob("*.py")}
+    seen, queue = set(), sorted((REPO_ROOT / "api").rglob("*.py"))
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module, *(node.module + "." + alias.name for alias in node.names)]
+            for name in names:
+                parts = name.split(".")
+                if parts[0] == "scripts":
+                    parts = parts[1:]
+                if parts and parts[0] in scripts:
+                    queue.append(scripts[parts[0]])
+    return sorted(path for path in seen if path.name != "readiness.py")
+
+
+# File-name literals in runtime modules that are not fixed repository inputs.
+NOT_REGISTRY_INPUTS = {
+    # Loader manifest default; judged by check_versions.
+    "graph-versions.json",
+    # Members of the reviewed study-project store; judged through its heads.
+    "head.json", "projects.json", "projects.ttl", "agents.json",
+    # Members of a results release directory that no mounted route reads.
+    "config.json", "manifest.json",
+    # Sidecars and artefacts of the write/review commands in those modules.
+    "transaction.json", "workflow.json", "proposal.json", "receipt.json", "approval.json",
+    "organizations.json", "agents-followups.ttl", "agent-classification.ttl", "country-norm.json",
+    "study-implementation.ttl", "study-implementation-shapes.ttl",
+    # Tail of an f-string ("{axis}s.ttl") naming states/interventions/regions.
+    "s.ttl",
 }
-# Literals that are not fixed repository inputs: release-directory members,
-# the manifest default (checked by check_versions) and a transaction sidecar.
-NOT_REGISTRY_INPUTS = {"config.json", "manifest.json", "graph-versions.json", "transaction.json", "s.ttl"}
+
+
+def test_runtime_closure_includes_lazily_imported_modules():
+    names = {path.name for path in runtime_modules()}
+    assert {"study_projects.py", "live_result_identity.py", "compact_results.py", "iati_search.py"} <= names
+    assert "load_fuseki.py" not in names
 
 
 def test_every_data_file_named_by_runtime_code_is_classified():
     classified = {Path(p).name for p in
                   rd.REQUIRED_FILES + rd.FUSEKI_FALLBACK_FILES + rd.OPTIONAL_FILES}
-    sources = [*sorted((REPO_ROOT / "api").rglob("*.py")),
-               *(p for p in sorted((REPO_ROOT / "scripts").glob("*.py")) if p.name not in OFFLINE_SCRIPTS)]
-    assert len(sources) > 20
     unclassified = {}
-    for source in sources:
-        if source.name in {"readiness.py"}:
-            continue
+    for source in runtime_modules():
         for name in re.findall(r"([A-Za-z0-9_-]+\.(?:ttl|json))['\"]", source.read_text()):
             if name not in classified and name not in NOT_REGISTRY_INPUTS:
                 unclassified.setdefault(name, source.name)
     assert unclassified == {}, (
         "Classify these inputs in api/readiness.py (required, Fuseki fallback or optional): "
         f"{unclassified}")
+
+
+def test_every_setting_read_by_runtime_code_is_classified():
+    checked = {
+        rd.COMPACT_GRAPH_SETTING, rd.MANIFEST_SETTING, rd.TAXONOMY_VERSION_SETTING,
+        rd.DATASET_VERSION_SETTING, rd.VOCABULARY_ROOT_SETTING, rd.STUDY_PROJECT_ROOT_SETTING,
+        *(name for name, _ in rd.CONDITIONAL_FILE_SETTINGS), *rd.PRESENCE_SETTINGS,
+    }
+    assert not checked & rd.UNCHECKED_SETTINGS
+    pattern = re.compile(
+        r"(?:getenv\(|environ\.get\(|environ\[|_env\()\s*['\"]([A-Z][A-Z0-9_]+)['\"]")
+    # Numeric tunables read through the *_env helpers all have safe defaults.
+    tunable = re.compile(r".*_(SECONDS|CONCURRENCY|PER_SOURCE|PER_BRANCH|LIMIT|MAX_[A-Z_]+|PAGES[A-Z_]*)$")
+    found, unclassified = set(), {}
+    for source in runtime_modules():
+        for name in pattern.findall(source.read_text()):
+            found.add(name)
+            if name not in checked and name not in rd.UNCHECKED_SETTINGS and not tunable.match(name):
+                unclassified.setdefault(name, source.name)
+    assert {"UE_COMPACT_RESULTS_GRAPH", "UE_STUDY_PROJECT_ROOT", "IATI_API_KEY"} <= found
+    assert unclassified == {}, f"Classify these settings in api/readiness.py: {unclassified}"
 
 
 def test_registry_paths_exist_or_are_deploy_time_inputs():
@@ -566,7 +751,11 @@ def test_empty_report_is_not_ready():
 
 # -- route -----------------------------------------------------------------
 
-client = TestClient(api_main.app)
+@pytest.fixture(scope="module")
+def client():
+    # Built lazily so the pure-module tests above still run where the
+    # installed Starlette test client cannot be constructed.
+    return TestClient(api_main.app)
 
 
 def use_world(monkeypatch, world):
@@ -574,7 +763,7 @@ def use_world(monkeypatch, world):
     monkeypatch.setattr(ready_route, "gate", gate)
 
 
-def test_ready_route_returns_200_and_documented_shape(monkeypatch):
+def test_ready_route_returns_200_and_documented_shape(client, monkeypatch):
     use_world(monkeypatch, World().with_expectations())
     response = client.get("/ready")
     assert response.status_code == 200
@@ -587,7 +776,7 @@ def test_ready_route_returns_200_and_documented_shape(monkeypatch):
     assert client.get("/ready").json()["cached"] is True
 
 
-def test_ready_route_returns_503_listing_the_failed_check(monkeypatch):
+def test_ready_route_returns_503_listing_the_failed_check(client, monkeypatch):
     world = World()
     del world.files["vocabularies/crosswalks/iati-search.ttl"]
     use_world(monkeypatch, world)
@@ -599,7 +788,7 @@ def test_ready_route_returns_503_listing_the_failed_check(monkeypatch):
             "reason": "missing"} in body["checks"]
 
 
-def test_ready_body_never_carries_values_paths_or_secrets(monkeypatch):
+def test_ready_body_never_carries_values_paths_or_secrets(client, monkeypatch):
     world = World().with_expectations()
     world.env["UE_ENRICHMENT_TTL"] = "/synthetic/private/dir/enrichment.ttl"
     world.error = RuntimeError("boom at /synthetic/private/dir via http://synthetic-host.invalid:3030")
@@ -614,7 +803,7 @@ def test_ready_body_never_carries_values_paths_or_secrets(monkeypatch):
     assert all(reason.fullmatch(check["reason"]) for check in response.json()["checks"])
 
 
-def test_ready_is_separate_from_health_and_hidden_from_schema(monkeypatch):
+def test_ready_is_separate_from_health_and_hidden_from_schema(client, monkeypatch):
     world = World()
     world.env.clear()
     use_world(monkeypatch, world)
@@ -624,7 +813,7 @@ def test_ready_is_separate_from_health_and_hidden_from_schema(monkeypatch):
     assert "/ready" not in client.get("/openapi.json").json()["paths"]
 
 
-def test_real_wiring_fails_closed_without_fuseki_and_keeps_paths_out(monkeypatch):
+def test_real_wiring_fails_closed_without_fuseki_and_keeps_paths_out(client, monkeypatch):
     """The production accessors, pointed at a closed local port."""
     monkeypatch.setenv("FUSEKI_URL", "http://127.0.0.1:9/ds/query")
     monkeypatch.delenv("UE_COMPACT_RESULTS_GRAPH", raising=False)

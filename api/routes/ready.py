@@ -20,9 +20,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _resolve(path: str) -> Path:
-    # Registry paths are repository-relative; paths taken from settings are
-    # absolute, and joining an absolute path replaces the root.
-    return REPO_ROOT / path
+    # Registry paths are read relative to the repository by their consumers.
+    # A path that came from a setting is used as given, as the consumers do.
+    return REPO_ROOT / path if path in readiness.REPO_RELATIVE_PATHS else Path(path)
 
 
 def _file_size(path: str) -> int | None:
@@ -45,7 +45,8 @@ def _run_query(query: str, timeout: float) -> dict:
     try:
         response = requests.post(
             get_sparql_endpoint(),
-            # Milliseconds, the convention the other callers in this repo use.
+            # Same form as the repo's other callers, which pass milliseconds.
+            # The client timeout below is the bound this check relies on.
             data={"query": query, "timeout": str(max(1, int(timeout * 1000)))},
             headers={"Accept": "application/sparql-results+json"},
             timeout=timeout + 0.5,

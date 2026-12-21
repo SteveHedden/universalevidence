@@ -85,12 +85,44 @@ CONDITIONAL_FILE_SETTINGS: tuple[tuple[str, bool], ...] = (
 VOCABULARY_ROOT_SETTING = "UE_VOCABULARY_ROOT"
 VOCABULARY_ROOT_FILES = ("states.ttl", "interventions.ttl", "regions.ttl")
 
+#: The reviewed study-project store read by /query/organizations.  It is not
+#: in git.  The reader looks under this setting, or the repository root when
+#: it is unset, and answers "unavailable" without both heads.
+STUDY_PROJECT_ROOT_SETTING = "UE_STUDY_PROJECT_ROOT"
+STUDY_PROJECT_HEADS: tuple[str, ...] = (
+    "evidence/study-implementation/head.json",
+    "evidence/agents/head.json",
+)
+
+#: Optional settings whose absence switches a feature off rather than breaking
+#: an answer.  Only presence is reported, never the value.
+PRESENCE_SETTINGS: tuple[str, ...] = ("IATI_API_KEY", "GRAPH_EDGE_TOKEN_SECRET")
+
+#: Settings runtime code reads that readiness deliberately does not judge:
+#: tunables with safe defaults, the endpoint (exercised by the store checks),
+#: a release directory no mounted route reads, and an offline-tool root.
+#: Listed so the drift test can tell "considered" from "overlooked".
+UNCHECKED_SETTINGS: frozenset[str] = frozenset({
+    "FUSEKI_URL",
+    "CACHE_COMPRESSION_ENABLED", "CACHE_MEASURE_ENTRY_SIZES", "QUERY_V2_CACHE_MAX_ENTRIES",
+    "LOCAL_QUERY_FAST_WHO_ORDER", "UE_ENRICHMENT_LIMIT",
+    "IATI_LIMITER_DB", "IATI_REQUESTS_PER_DAY", "IATI_REQUESTS_PER_MINUTE",
+    "UE_RESULT_RELEASE", "TEACHER_ROOT",
+})
+
 COMPACT_GRAPH_SETTING = "UE_COMPACT_RESULTS_GRAPH"
 MANIFEST_SETTING = "UE_GRAPH_VERSION_MANIFEST"
 TAXONOMY_VERSION_SETTING = "UE_TAXONOMY_VERSION"
 DATASET_VERSION_SETTING = "UE_DATASET_VERSION"
 EXPECTATIONS_SETTING = "UE_READINESS_EXPECTATIONS"
 DEFAULT_MANIFEST = "data/manifests/graph-versions.json"
+
+#: Paths the consumers resolve against the repository root.  Anything else
+#: reaching the file accessors came from a setting and is resolved the way the
+#: consumer resolves it (as given, relative to the working directory).
+REPO_RELATIVE_PATHS: frozenset[str] = frozenset(
+    REQUIRED_FILES + FUSEKI_FALLBACK_FILES + OPTIONAL_FILES + STUDY_PROJECT_HEADS + (DEFAULT_MANIFEST,)
+)
 MANIFEST_SCHEMA = "ue-loader-versions-v1"
 EXPECTATIONS_SCHEMA = "ue-readiness-expectations-v1"
 
@@ -349,7 +381,22 @@ def check_settings(env: Mapping[str, str], file_size: FileSize, read_text: ReadT
         checks.append(
             Check("setting:" + VOCABULARY_ROOT_SETTING, FAIL if bad else PASS, "target_" + (bad or "present"))
         )
+    checks.append(check_study_projects(env, file_size, read_text))
+    for name in PRESENCE_SETTINGS:
+        present = bool(_setting(env, name))
+        checks.append(Check("setting:" + name, PASS if present else SKIPPED, "set" if present else "not_configured"))
     return checks
+
+
+def check_study_projects(env: Mapping[str, str], file_size: FileSize, read_text: ReadText) -> Check:
+    name = "store:study-projects"
+    root = _setting(env, STUDY_PROJECT_ROOT_SETTING)
+    paths = [posixpath.join(root, head) if root else head for head in STUDY_PROJECT_HEADS]
+    states = [_file_state(file_size, read_text, path, parse_json=True) for path in paths]
+    if not root and all(state == "missing" for state in states):
+        return Check(name, SKIPPED, "not_configured")
+    bad = next((state for state in states if state != "present"), None)
+    return Check(name, FAIL if bad else PASS, "head_" + (bad or "present"))
 
 
 # ---------------------------------------------------------------------------
