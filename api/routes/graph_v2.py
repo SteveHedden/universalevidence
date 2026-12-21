@@ -59,6 +59,7 @@ from query_v2 import (  # noqa: E402
     region_index_for_query,
     study_key,
 )
+from sparql_terms import is_sparql_iri, sparql_integer  # noqa: E402
 
 from api.graph_v2_cache import GraphV2Cache, graph_v2_cache  # noqa: E402
 from api.routes.graph import confidence_label  # noqa: E402
@@ -2263,7 +2264,7 @@ WHERE {{
 }}
 GROUP BY ?rowKind ?rowOrder ?study
 ORDER BY ?rowOrder ?study_id ?study
-LIMIT {row_limit + 1}
+LIMIT {sparql_integer(row_limit + 1, minimum=1)}
 """
 
 
@@ -2656,6 +2657,11 @@ async def graph_v2_edge_studies(
     edge_state_uri = edge_state or edge_condition
     if not edge_state_uri:
         raise HTTPException(status_code=422, detail="edge_state is required")
+    if not is_sparql_iri(edge_state_uri) or not is_sparql_iri(edge_intervention):
+        raise HTTPException(
+            status_code=422,
+            detail="edge_state and edge_intervention must be absolute IRIs",
+        )
     query = _graph_query(
         state=state,
         condition=condition,

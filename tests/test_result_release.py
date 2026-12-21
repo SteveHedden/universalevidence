@@ -68,10 +68,10 @@ def test_transport_preserves_context_without_supplementation(monkeypatch):
  monkeypatch.setattr(query_v2,'execute_query_v2',execute)
  monkeypatch.setattr(route,'release_config',forbidden)
  monkeypatch.setattr(route,'search_results',forbidden)
- params={'state':STATE,'intervention':INTERVENTION,'context':json.dumps({'values':{'region':['urn:region']}})}
+ params={'state':STATE,'intervention':INTERVENTION,'context':json.dumps({'values':{'region':['https://sws.geonames.org/192950/']}})}
  response=client.get('/query/results',params=params)
  assert response.status_code==200 and response.headers['cache-control']=='no-store'
- assert captured[0].values['region']==('urn:region',)
+ assert captured[0].values['region']==('https://sws.geonames.org/192950/',)
  assert response.json()['rows']==[]
  assert response.json()['coverage'][0]['status']=='unavailable'
  assert client.get('/query/results',params={**params,'format':'turtle'}).status_code==200

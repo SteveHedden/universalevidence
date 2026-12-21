@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
+
+from scripts.sparql_terms import sparql_string as _sparql_string
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def get_sparql_endpoint() -> str:
 
 def sparql_string(value: str) -> str:
     """Return a SPARQL-safe string literal."""
-    return json.dumps(value)
+    return _sparql_string(value)
 
 
 def build_tree_query(class_uri: str) -> str:
