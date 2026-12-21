@@ -20,6 +20,7 @@ from api.routes.graph import router as graph_router
 from api.routes.graph_v2 import router as graph_v2_router
 from api.routes.query import router as query_router
 from api.routes.query_v2 import router as query_v2_router
+from api.routes.ready import router as ready_router
 from api.routes.taxonomy import router as taxonomy_router
 from api.routes.taxonomy import prewarm_trees
 from api.routes.vocab import router as vocab_router
@@ -76,6 +77,11 @@ app.add_middleware(QueryResponseTimingMiddleware)
 async def health() -> dict[str, str]:
     """Report that the API process is accepting requests."""
     return {"status": "ok"}
+
+
+# Readiness is separate: /health says the process is up, /ready says its
+# inputs and the triple store are complete enough to answer correctly.
+app.include_router(ready_router)
 
 app.add_middleware(
     CORSMiddleware,
