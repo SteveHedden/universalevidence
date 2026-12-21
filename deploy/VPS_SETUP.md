@@ -143,6 +143,34 @@ for the loader plus the backup/rebuild time. The default clean-volume ceiling is
 4 GiB and can be tightened for a release with `FUSEKI_MAX_VOLUME_BYTES`.
 
 
+## Readiness check before switching traffic
+
+`GET /health` is liveness: it returns `{"status":"ok"}` whenever the process accepts requests, and the Compose healthcheck uses it to decide whether to restart the container. It stays `ok` when inputs are missing. `GET /ready` is the gate for sending traffic to a new or reloaded API. It returns 200 only when every check passes and 503 otherwise, and it fails closed: a timeout, an unreadable file or an unexpected Fuseki answer is a failure.
+
+What it checks (`api/readiness.py` holds the lists):
+
+- **Local inputs.** The files request handlers read with no fallback must exist and be non-empty (JSON files must parse). That includes four deploy-time files under `vocabularies/crosswalks/` that are not in git: `ctgov-indicators-crosswalk.ttl`, `ctgov-interventions-crosswalk.ttl`, `ctgov-results-rules.ttl` and `iati-search.ttl`. Crosswalks that fall back to the taxonomy graph and the GeoNames mirrors may be absent (reported as `skipped`) but must not be present and empty.
+- **Settings.** `UE_COMPACT_RESULTS_GRAPH` must be set to a valid graph IRI. Taxonomy and dataset versions must resolve the way Graph resolves them: from `UE_TAXONOMY_VERSION`/`UE_DATASET_VERSION`, or from the loader manifest at `UE_GRAPH_VERSION_MANIFEST`. Optional file settings (`UE_ACTORS_TTL`, `UE_ENRICHMENT_TTL`, `UE_IATI_RULES`, `UE_RESULTS_CONFIG`, `UE_VOCABULARY_ROOT`) are skipped when unset and must point at real files when set.
+- **Fuseki.** The endpoint answers; the taxonomy graph and each registry graph the queries read are non-empty; the taxonomy graph holds State concepts and crosswalk entries; the configured results graph holds readable results.
+- **Release expectations (optional, recommended).** Set `UE_READINESS_EXPECTATIONS` to a JSON file listing graph IRIs with minimum triple counts and a few concepts that must exist with a given `skos:prefLabel`. Once set, the file is enforced: a missing or malformed file, a short graph or a missing concept all fail. `deploy/readiness-expectations.example.json` shows the format with synthetic values. Keep the real file with the release's private configuration, outside the repository, and regenerate it for each data release. Limits: 25 entries per list, `min_triples` between 1 and 1,000,000 (a floor that catches an empty or partial load, not an exact count).
+
+The stock `docker-compose.yml` does not set `UE_COMPACT_RESULTS_GRAPH`, so `/ready` reports 503 there until the deployment's own configuration supplies it.
+
+Use it as the last step before traffic moves, from the host, against the API's loopback port:
+
+```bash
+for attempt in $(seq 1 30); do
+  code=$(curl -s -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:8000/ready)
+  [ "$code" = 200 ] && break
+  sleep 2
+done
+[ "$code" = 200 ] || { cat /tmp/ready.json; echo "not ready: do not switch traffic" >&2; exit 1; }
+```
+
+On failure the body names each failed check with a short reason code, for example `{"name":"file:vocabularies/crosswalks/iati-search.ttl","status":"fail","reason":"missing"}`. The body never contains file contents, setting values, graph names or absolute paths; the API log repeats the failed check names. Fix the input and poll again; do not switch traffic, and roll back if it cannot be made ready.
+
+A pass is cached for 15 seconds and a failure for 2, each Fuseki probe is a read-only `ASK` or bounded count with a 2-second timeout, and one evaluation is capped at 8 seconds, so polling is cheap. Do not point the container healthcheck at `/ready`: a Fuseki restart would then restart a healthy API. `/ready` does not replace the checks below; it cannot tell whether the loaded data is the *intended* release beyond what the expectations file states, and it does not contact external registries.
+
 ## Verify and recover
 
 After startup or an update, check API/Fuseki health, loader completion, expected version hashes and source/axis stamps. Then exercise taxonomy browsing, Search, Graph and study links. Inspect per-source metadata: an HTTP 200 response can still contain partial results. A local test without internet access does not validate live ClinicalTrials.gov or ISRCTN retrieval.
