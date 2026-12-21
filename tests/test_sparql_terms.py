@@ -6,6 +6,7 @@ disallowed character added. Nothing here needs a running triple store.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from fastapi.testclient import TestClient
@@ -421,6 +422,25 @@ def test_edge_detail_route_returns_422_without_querying(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "edge",
+    [
+        {"edge_state": "http://universalevidence.com/vocab/states/Stunting", "edge_intervention": INTERVENTION},
+        {"edge_state": "https://example.org/vocab/states/Stunting", "edge_intervention": INTERVENTION},
+        {"edge_state": STATE, "edge_intervention": STATE},
+    ],
+    ids=["state-scheme", "state-prefix", "intervention-prefix"],
+)
+def test_edge_detail_route_requires_axis_prefix(client, no_transport, edge):
+    edge_id = graph_v2_route.stable_evidence_edge_id(
+        edge["edge_state"], edge["edge_intervention"]
+    )
+    response = client.get(
+        f"/graph/v2/edges/{edge_id}/studies", params={**edge, "state": STATE}
+    )
+    assert response.status_code == 422
+
+
 def test_edge_detail_route_rejects_non_iri_edge_values(client, no_transport):
     edge_id = graph_v2_route.stable_evidence_edge_id("Stunting", INTERVENTION)
     response = client.get(
@@ -639,6 +659,38 @@ def test_v2_selector_rejects_one_forbidden_character(character):
 def test_v2_selector_embeds_valid_identifier_unchanged():
     assert f"<{STATE}>" in graph_v2_route._stored_axis_requirement("state", STATE)
     assert f"<{STATE}>" in graph_v2_route._candidate_values("state", [STATE])
+
+
+# --- concept label lookup in the v2 engine ----------------------------------
+
+
+def _lookup_without_local_file(monkeypatch):
+    sent: list[str] = []
+
+    async def capture(query, budget):
+        sent.append(query)
+        return [{"kind": "label", "value": "Stunting"}]
+
+    monkeypatch.setattr(engine, "_resolve_local_concept", lambda uri: None)
+    monkeypatch.setattr(engine, "_sparql_select", capture)
+    return sent
+
+
+def test_concept_lookup_embeds_valid_identifier_unchanged(monkeypatch):
+    sent = _lookup_without_local_file(monkeypatch)
+    resolution = asyncio.run(engine._resolve_concept_uncached(STATE))
+    assert resolution.label == "Stunting"
+    assert len(sent) == 1
+    assert f"<{STATE}> skos:prefLabel" in sent[0]
+    assert sent[0].count(f"<{STATE}>") == 4
+
+
+@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+def test_concept_lookup_rejects_one_forbidden_character(monkeypatch, character):
+    sent = _lookup_without_local_file(monkeypatch)
+    with pytest.raises(ValueError):
+        asyncio.run(engine._resolve_concept_uncached(inside(STATE, character)))
+    assert sent == []
 
 
 # --- taxonomy search --------------------------------------------------------

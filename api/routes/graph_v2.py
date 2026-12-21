@@ -59,7 +59,7 @@ from query_v2 import (  # noqa: E402
     region_index_for_query,
     study_key,
 )
-from sparql_terms import is_sparql_iri, sparql_integer  # noqa: E402
+from sparql_terms import concept_iri, sparql_integer  # noqa: E402
 
 from api.graph_v2_cache import GraphV2Cache, graph_v2_cache  # noqa: E402
 from api.routes.graph import confidence_label  # noqa: E402
@@ -2657,11 +2657,14 @@ async def graph_v2_edge_studies(
     edge_state_uri = edge_state or edge_condition
     if not edge_state_uri:
         raise HTTPException(status_code=422, detail="edge_state is required")
-    if not is_sparql_iri(edge_state_uri) or not is_sparql_iri(edge_intervention):
+    try:
+        concept_iri("state", edge_state_uri)
+        concept_iri("intervention", edge_intervention)
+    except ValueError as exc:
         raise HTTPException(
             status_code=422,
-            detail="edge_state and edge_intervention must be absolute IRIs",
-        )
+            detail="edge_state and edge_intervention must be canonical HTTPS taxonomy URIs",
+        ) from exc
     query = _graph_query(
         state=state,
         condition=condition,
