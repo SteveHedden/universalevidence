@@ -1,6 +1,7 @@
 """Intervention discovery preserves all State roles and scopes stored evidence."""
 import copy
 import json
+import pytest
 import sys
 from pathlib import Path
 from rdflib import Dataset, Namespace, URIRef, Literal, RDF
@@ -49,6 +50,8 @@ def test_generic_compact_state_and_intervention_filters_execute():
     assert found({'intervention':[I+'Other']})==set()
 
 
+@pytest.mark.skipif(not (ROOT.parents[3]/'ops/task266/intervention-search.json').exists(),
+                    reason='needs saved search snapshots that live outside this repository')
 def test_saved_stunting_results_join_intervention_search_without_adding_studies(monkeypatch):
     repo=ROOT.parents[3]
     payload=json.loads((repo/'ops/task266/intervention-search.json').read_text())
