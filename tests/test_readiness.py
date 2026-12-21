@@ -275,8 +275,13 @@ def test_study_project_store_is_all_or_nothing():
     # Naming a root makes the store required.
     world.env["UE_STUDY_PROJECT_ROOT"] = "/synthetic/projects"
     assert failed(world.evaluate()) == {"store:study-projects": "head_missing"}
+    head_body = json.dumps({"transaction": "synthetic-1", "receipt": {"path": "r.json", "sha256": "0" * 64}})
     for head in rd.STUDY_PROJECT_HEADS:
         world.files["/synthetic/projects/" + head] = "{}"
+    # A head the reader would treat as absent is not a usable store.
+    assert failed(world.evaluate()) == {"store:study-projects": "head_incomplete"}
+    for head in rd.STUDY_PROJECT_HEADS:
+        world.files["/synthetic/projects/" + head] = head_body
     assert world.evaluate().ready
     # A half-present store under the default root is a failure, not "off".
     world = World()
@@ -615,10 +620,14 @@ NOT_REGISTRY_INPUTS = {
     "head.json", "projects.json", "projects.ttl", "agents.json",
     # Members of a results release directory that no mounted route reads.
     "config.json", "manifest.json",
-    # Sidecars and artefacts of the write/review commands in those modules.
+    # Journals and review records written beside a store by its own writer.
     "transaction.json", "workflow.json", "proposal.json", "receipt.json", "approval.json",
-    "organizations.json", "agents-followups.ttl", "agent-classification.ttl", "country-norm.json",
+    # Read or written only by the prepare/validate/publish commands of
+    # study_projects and organization_followups, not by their lookup path.
+    "organizations.json", "agents-followups.ttl", "agent-classification.ttl",
     "study-implementation.ttl", "study-implementation-shapes.ttl",
+    # A path constant in fetch_isrctn; the loader's default is regions.ttl.
+    "country-norm.json",
     # Tail of an f-string ("{axis}s.ttl") naming states/interventions/regions.
     "s.ttl",
 }

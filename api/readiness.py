@@ -87,7 +87,9 @@ VOCABULARY_ROOT_FILES = ("states.ttl", "interventions.ttl", "regions.ttl")
 
 #: The reviewed study-project store read by /query/organizations.  It is not
 #: in git.  The reader looks under this setting, or the repository root when
-#: it is unset, and answers "unavailable" without both heads.
+#: it is unset, and answers "unavailable" without both heads.  Reviewed
+#: follow-up publications under the same root (a commit log beside the store)
+#: are optional to the reader and are not checked.
 STUDY_PROJECT_ROOT_SETTING = "UE_STUDY_PROJECT_ROOT"
 STUDY_PROJECT_HEADS: tuple[str, ...] = (
     "evidence/study-implementation/head.json",
@@ -100,7 +102,8 @@ PRESENCE_SETTINGS: tuple[str, ...] = ("IATI_API_KEY", "GRAPH_EDGE_TOKEN_SECRET")
 
 #: Settings runtime code reads that readiness deliberately does not judge:
 #: tunables with safe defaults, the endpoint (exercised by the store checks),
-#: a release directory no mounted route reads, and an offline-tool root.
+#: a release directory no mounted route reads, and a root used only by the
+#: follow-up write commands.
 #: Listed so the drift test can tell "considered" from "overlooked".
 UNCHECKED_SETTINGS: frozenset[str] = frozenset({
     "FUSEKI_URL",
@@ -396,7 +399,19 @@ def check_study_projects(env: Mapping[str, str], file_size: FileSize, read_text:
     if not root and all(state == "missing" for state in states):
         return Check(name, SKIPPED, "not_configured")
     bad = next((state for state in states if state != "present"), None)
+    if bad is None and not all(_usable_head(read_text, path) for path in paths):
+        bad = "incomplete"
     return Check(name, FAIL if bad else PASS, "head_" + (bad or "present"))
+
+
+def _usable_head(read_text: ReadText, path: str) -> bool:
+    # The least the reader needs before it can follow a head.  The checksum
+    # chain behind the head is the reader's to verify, not readiness's.
+    try:
+        head = json.loads(read_text(path))
+    except Exception:
+        return False
+    return isinstance(head, dict) and bool(head.get("transaction")) and isinstance(head.get("receipt"), dict)
 
 
 # ---------------------------------------------------------------------------
