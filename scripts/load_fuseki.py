@@ -569,6 +569,31 @@ def load_default_graphs(
         )
 
 
+def check_taxonomy_removals(
+    graph_store_base: str = DEFAULT_GRAPH_STORE_URL,
+    removals_path: Path | None = None,
+) -> None:
+    """Refuse a load that would remove live concepts or links without review.
+
+    Runs before anything is written. It reads the live taxonomy graph with
+    SELECT queries and compares it with the payload this load would publish.
+    """
+    try:
+        from scripts import release_guard
+    except ImportError:  # run as `python scripts/load_fuseki.py`
+        import release_guard
+
+    query_url = graph_store_base.rsplit("/", 1)[0] + "/sparql"
+    live = release_guard.inventory_from_endpoint(query_url, TAXONOMY_GRAPH_URI)
+    candidate = release_guard.inventory_from_turtle_payload(
+        merge_turtle_sources(DEFAULT_TAXONOMY_SOURCES)
+    )
+    report = release_guard.require_no_unlisted_removals(
+        live, candidate, release_guard.load_removals(removals_path)
+    )
+    logger.info("Removal guard passed: %s", report.summary())
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Load Universal Evidence RDF files into Fuseki.")
     parser.add_argument(
@@ -600,6 +625,15 @@ def build_parser() -> argparse.ArgumentParser:
             "successful load."
         ),
     )
+    parser.add_argument(
+        "--removals",
+        type=Path,
+        default=None,
+        help=(
+            "Reviewed removals file (JSON). The load is refused if it would remove "
+            "a live concept or link that this file does not list."
+        ),
+    )
     return parser
 
 
@@ -609,13 +643,19 @@ def main() -> int:
 
     try:
         sync_from_r2(taxonomy_only=args.taxonomy_only)
+        check_taxonomy_removals(args.graph_store_url, args.removals)
         load_default_graphs(
             args.graph_store_url,
             taxonomy_only=args.taxonomy_only,
             skip_existing_raw=args.skip_existing_raw,
             version_manifest_path=args.version_manifest,
         )
-    except (FileNotFoundError, requests.RequestException, ConceptStampingError) as exc:
+    except (
+        FileNotFoundError,
+        requests.RequestException,
+        ConceptStampingError,
+        RuntimeError,
+    ) as exc:
         logger.error("%s", exc)
         return 1
 
