@@ -149,14 +149,16 @@ release is not a single filesystem transaction.
 receipt directory as its last step, after activation, publication and the final
 verification, by creating a new link and renaming it over the old one. The receipt
 is written first with `current_link: pending` and rewritten with `moved` or
-`not_moved`, so the link never names a directory without a receipt. The receipt
+`not_moved`, so the link never names a directory without a receipt. A receipt
+that still says `pending` means the run stopped around the move; `--status` does
+not read that field and reports where the link points. The receipt
 records the directory the link named before. The release is refused before any
 change if the path exists and is not a link, or if the link would sit inside
 `webroot`, `static_root` or `source_checkout`. A failed move does not undo the
 release.
 
 One rule applies to every plan, with or without `current_link`: `receipt_dir`
-itself must not be a link. Its parent directories may be links; the entry point
+itself must not be a link, with or without a trailing slash. Its parent directories may be links; the entry point
 resolves them and gives Compose the real path.
 
 The link is a pointer for people and for `--status`. The running container is the
@@ -175,10 +177,10 @@ python3 deploy/release.py --plan "$RECEIPT_DIR/plan.json" --status
 |---|---|
 | `running_image`, `health` | The API container as Docker reports it |
 | `running_compose` | The Compose file the container names. The next plan's `current_compose` must be exactly this path |
-| `running_matches_its_compose` | Whether that file still produces the container's config hash |
-| `current_release` | Where the link points, or `null` |
+| `running_matches_its_compose` | Whether that file still produces the container's config hash; `null` when the container names no file or the file cannot be read |
+| `current_release` | Where the link points, fully resolved, or `null` when there is no link. This field and the three below are absent when the plan has no `current_link` |
 | `link_matches_running` | The linked release's receipt says `deployed`, and its image and Compose config hash are the running container's. Judged by image and settings, not by path, and not by pages |
-| `link_release_files_live` | Whether every file the linked release published still has the released bytes. `false` means a later release or a hand edit replaced them; `null` means it could not be checked |
+| `link_release_files_live` | Whether every file the linked release published still has the released bytes. `false` means a later release or a hand edit replaced them; `null` means it could not be checked, or that release published no files |
 | `current_link_problem` | Present only when the link path exists and is not a link |
 
 A release that changes only pages keeps the same image and settings, so
@@ -190,12 +192,19 @@ A release that changes only pages keeps the same image and settings, so
 There is no one-command switch back for a release that completed. A release that
 fails part-way still switches itself back, as described above. To go back after a
 completed release, write a new plan that releases the earlier image and pages: its
-`current_compose` is the path `--status` prints, its `new_image` is the earlier
-image ID, and its static manifest holds the earlier pages (the completed release
-saved them under `before/` in its receipt directory). That path runs every
+`current_compose` is the path `--status` prints, its `old_image` is the running
+image, its `new_image` is the earlier image ID, its `candidate_compose` is a file
+equal to the running configuration except for that image (the completed release's
+`compose.rollback.json` is one, if nothing has been released since), and its
+static manifest holds the earlier pages (the completed release saved them under
+`before/` in its receipt directory). That path runs every
 preflight check, and is itself switched back if it fails.
 
-Limits of that path: the source checkout must sit at the earlier commit, and the
+Limits of that path: the source checkout must sit at the earlier commit, the
+runtime bundle at `runtime_bundle` must be the one the earlier image was built
+with (put the earlier bundle back first if the completed release changed it),
+going back more than one release needs pages from each release's `before/`
+directory, and the
 earlier image must carry the revision and runtime labels this entry point checks,
 so an image built before this scheme cannot be released this way. A page the
 completed release introduced is not removed by a later release. In either case use

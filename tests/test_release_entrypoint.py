@@ -351,4 +351,35 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(before,{q:q.stat().st_mtime_ns for q in self.root.rglob('*')})
 
 
+
+    def test_receipt_directory_link_with_trailing_slash_is_rejected(self):
+        (self.root/'real').mkdir();(self.root/'rlink').symlink_to(self.root/'real/missing')
+        self.p['receipt_dir']=str(self.root/'rlink')+'/'
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation();self.assertFalse((self.root/'real/missing').exists())
+
+    def test_move_link_leaves_other_files_alone(self):
+        link=self.root/'current';(self.root/'a').mkdir()
+        with patch.object(r.os,'urandom',return_value=b'\0'*8):
+            stray=Path(str(link)+'.new-'+'00'*8);stray.write_text('keep')
+            with self.assertRaises(OSError):r.move_link(str(link),self.root/'a')
+        self.assertEqual(stray.read_text(),'keep');self.assertFalse(link.exists())
+        r.move_link(str(link),self.root/'a')
+        self.assertEqual(sorted(x.name for x in self.root.glob('current.new-*')),['current.new-'+'00'*8]);self.assertTrue(link.is_symlink())
+
+    def test_read_link_follows_a_relative_link_under_a_linked_parent(self):
+        (self.root/'data/srv').mkdir(parents=True);(self.root/'data/rel/r1').mkdir(parents=True)
+        (self.root/'srv').symlink_to(self.root/'data/srv');(self.root/'data/srv/current').symlink_to('../rel/r1')
+        self.assertEqual(r.read_link(str(self.root/'srv/current')),str((self.root/'data/rel/r1').resolve()))
+
+    def test_status_survives_hand_edited_release_files(self):
+        self.with_link(previous=False);self.release();receipt=Path(self.p['receipt_dir'])
+        (receipt/'receipt.json').write_text('[]');(receipt/'plan.json').write_text(json.dumps({'webroot':self.p['webroot'],'static':[]}))
+        out=r.Release(self.p,self.fake_run).status()
+        self.assertEqual((out['link_matches_running'],out['link_release_files_live']),(False,None))
+        (receipt/'plan.json').write_text(json.dumps({'webroot':self.p['webroot'],'static':{}}))
+        self.assertIsNone(r.Release(self.p,self.fake_run).status()['link_release_files_live'])
+        self.p['current_link']=5
+        self.assertEqual(r.Release(self.p,self.fake_run).status()['current_link_problem'],'not a link')
+
 if __name__=='__main__':unittest.main()

@@ -72,18 +72,20 @@ def read_link(path):
     if not os.path.lexists(path):
         return None
     require(os.path.islink(path), 'Current-release path exists and is not a link')
-    return os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    # The kernel's reading, so a relative hand-made link under a linked parent is reported correctly.
+    return os.path.realpath(path)
 
 
 def move_link(path, target):
     # rename(2) swaps the link in one step; readers see the old or the new target.
-    temp = '%s.new-%d' % (path, os.getpid())
+    # symlink(2) refuses an existing name, so only a link made by this call is ever removed.
+    temp = '%s.new-%s' % (path, os.urandom(8).hex())
+    os.symlink(str(target), temp)
     try:
-        os.symlink(str(target), temp)
         os.replace(temp, path)
-    finally:
-        if os.path.lexists(temp):
-            os.unlink(temp)
+    except OSError:
+        os.unlink(temp)
+        raise
 
 
 @contextmanager
@@ -137,7 +139,7 @@ class Release:
         require('loader' in before['services'], 'Separately pinned loader is required')
         require(before['services']['loader'].get('image') == p['loader_image'], 'Loader pin mismatch')
         # Compose records the path it is given, so the receipt is always addressed by its real path.
-        require(not os.path.islink(p['receipt_dir']), 'Receipt directory must not be a link')
+        require(not os.path.islink(os.path.normpath(p['receipt_dir'])), 'Receipt directory must not be a link')
         self.root = Path(p['receipt_dir']).resolve()
         require(not self.root.exists(), 'Receipt directory already exists; inspect before retry')
         self.link, self.previous = p.get('current_link'), None
@@ -295,8 +297,10 @@ class Release:
             # Whether every file that release published still has the released bytes.
             try:
                 plan = json.loads((Path(target) / 'plan.json').read_text())
+                if not plan['static']:
+                    return None  # Nothing was published, so there is nothing to compare.
                 return all(sha(child(plan['webroot'], name)) == item['sha256'] for name, item in plan['static'].items())
-            except (ReleaseError, OSError, ValueError, KeyError, TypeError):
+            except (ReleaseError, OSError, ValueError, KeyError, TypeError, AttributeError):
                 return None
 
         out['running_matches_its_compose'] = matches(running) if running else None
@@ -304,7 +308,7 @@ class Release:
         if link is not None:
             try:
                 target = read_link(link)
-            except ReleaseError:
+            except (ReleaseError, TypeError, ValueError):
                 out.update(current_release=None, current_link_problem='not a link', link_matches_running=False)
                 return out
             out['current_release'] = target
@@ -313,6 +317,8 @@ class Release:
                 try:
                     receipt = json.loads((Path(target) / 'receipt.json').read_text())
                 except (OSError, ValueError):
+                    receipt = {}
+                if not isinstance(receipt, dict):
                     receipt = {}
                 # Image and settings only. A later release of the same image with other pages is not
                 # told apart here; link_release_files_live covers the files this release published.
