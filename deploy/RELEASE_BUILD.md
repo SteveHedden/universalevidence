@@ -97,6 +97,7 @@ schema-1 fields:
 | `receipt_dir` | New absolute private release directory, outside source/staging/webroot; must not already exist |
 | `webroot`, `static_root` | Absolute live and prepared static roots; symlinks rejected |
 | `static` | Nonempty mapping of relative paths to entries below; explicit allowlist only |
+| `current_link` | Optional. Absolute path of a link that names the live release directory; see below |
 
 Each `static` entry has `kind` (`asset` or `page`), `sha256` (candidate bytes),
 and `before_sha256` (current bytes, or JSON null for an absent path). Include all
@@ -142,6 +143,46 @@ Recheck health, mounts, environment and static hashes. Never run a loader to rec
 a code-only release. Individual file publication is atomic; a whole multi-page
 release is not a single filesystem transaction.
 
+### Current-release link, status and switch back
+
+`current_link` is optional; a plan without it behaves as before. When given, the
+entry point moves the link to the new receipt directory as its last step, after
+activation, publication and the final verification, by creating a new link and
+renaming it over the old one. The receipt records the directory the link named
+before. If the path exists and is not a link the release is refused before any
+change. A failed move is recorded in the receipt and does not undo the release.
+
+The link is a pointer for people and for `--status`. The running container is the
+record. Never pass a path through the link to Compose: Compose records the path it
+is given, and preflight compares that record with the resolved path, so one
+activation through the link would make every later preflight fail. The entry point
+always gives Compose the real receipt path. Release directories are not edited
+after they are written.
+
+```sh
+python3 deploy/release.py --plan "$RECEIPT_DIR/plan.json" --status
+python3 deploy/release.py --plan "$RECEIPT_DIR/plan.json" --rollback
+```
+
+`--status` changes nothing and takes no lock. It prints the running image, its
+health, the Compose file the container names (`running_compose`: the next plan's
+`current_compose` must be exactly this path), and whether the link agrees with the
+running container. Agreement is judged by image ID and Compose config hash, not by
+path, because after a failed release has switched itself back the container names
+that release's `compose.rollback.json` for the same settings.
+
+`--rollback` switches a completed release back, under the shared lock, using the
+`plan.json` saved in its receipt directory. It refuses unless the receipt says
+`deployed`, the running image and config hash are that release's, and every page
+the release changed still has the released bytes. It then restores those pages
+from `before/`, removes pages the release introduced, retains assets, activates
+`compose.rollback.json` with the same `up -d --no-deps --no-build api`, repeats the
+health and preservation checks, and writes `rollback.json`. The link returns to the
+recorded earlier directory if that still holds a receipt, and is otherwise removed.
+A release with no receipt (for example one killed part-way) cannot be switched back
+this way; follow the recovery steps above, or release the earlier image with a new
+plan whose `current_compose` is the path `--status` prints.
+
 Validate changes without a Docker daemon or production access:
 
 ```sh
@@ -150,5 +191,5 @@ python3 -m unittest discover -s tests -p test_release_entrypoint.py -v
 
 Fixtures cover stale baselines, missing private inputs, Compose/runtime drift,
 provenance, lock contention, path safety, asset retention, publication ordering,
-and activation/publication rollback. These are simulated releases, not production
+activation/publication rollback, the current-release link, status and switch back. These are simulated releases, not production
 acceptance. Publish or activate this entry point only after its independent review.

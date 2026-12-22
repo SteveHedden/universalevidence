@@ -62,6 +62,7 @@ class ReleaseTests(unittest.TestCase):
             if args[6]=='config':return json.dumps(conf)
             self.assertEqual(args[6:],['up','-d','--no-deps','--no-build','api'])
             self.api['Image']=conf['services']['api']['image']
+            self.api['Config']['Labels']['com.docker.compose.project.config_files']=args[5]
             self.api['State']['Health']['Status']='unhealthy' if self.fail_health and self.api['Image']==self.p['new_image'] else 'healthy'
             return ''
         raise AssertionError(args)
@@ -190,6 +191,163 @@ class ReleaseTests(unittest.TestCase):
         (self.root/'web/assets/new.js').write_bytes(b'old asset')
         self.p['static']['assets/new.js']['before_sha256']=r.sha(self.root/'web/assets/new.js')
         with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation()
+
+
+    # Current-release link, status and standalone switch back.
+
+    def with_link(self, previous=True):
+        self.p['current_link']=str(self.root/'current')
+        if previous:
+            (self.root/'earlier').mkdir();(self.root/'earlier/receipt.json').write_text('{}')
+            (self.root/'current').symlink_to(self.root/'earlier')
+
+    def compose_paths(self):return [Path(c[5]) for c in self.calls if c[:2]==['docker','compose']]
+    def saved_plan(self):return json.loads((self.root/'receipt/plan.json').read_text())
+    def read_receipt(self,name='receipt.json'):return json.loads((self.root/'receipt'/name).read_text())
+
+    def test_no_link_field_creates_no_link(self):
+        self.release()
+        self.assertFalse((self.root/'current').exists())
+        self.assertNotIn('current_link',self.read_receipt())
+
+    def test_link_moves_last_and_records_previous(self):
+        self.with_link();seen=[];move=r.move_link
+        def capture(path,target):
+            seen.append((self.api['Image'],(self.root/'web/index.html').read_bytes()));move(path,target)
+        with patch.object(r,'move_link',side_effect=capture):self.release()
+        self.assertEqual(seen,[(self.p['new_image'],b'new page')])
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'receipt')
+        receipt=self.read_receipt()
+        self.assertEqual((receipt['current_link'],receipt['previous_release']),('moved',str(self.root/'earlier')))
+
+    def test_link_created_when_absent(self):
+        self.with_link(previous=False);self.release()
+        self.assertTrue((self.root/'current').is_symlink())
+        self.assertIsNone(self.read_receipt()['previous_release'])
+
+    def test_link_path_that_is_not_a_link_is_rejected(self):
+        self.with_link(previous=False);(self.root/'current').mkdir()
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation();self.assertTrue((self.root/'current').is_dir())
+
+    def test_dry_run_and_failed_release_leave_link_alone(self):
+        self.with_link()
+        self.release(False)
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'earlier')
+        self.fail_health=True
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'earlier')
+
+    def test_failed_link_move_keeps_the_release(self):
+        self.with_link()
+        with patch.object(r,'move_link',side_effect=OSError('simulated')):self.assertEqual(self.release()['status'],'deployed')
+        self.assertEqual(self.api['Image'],self.p['new_image'])
+        self.assertEqual(self.read_receipt()['current_link'],'not_moved')
+
+    def test_compose_is_never_opened_through_a_link(self):
+        self.with_link();(self.root/'real').mkdir();(self.root/'alias').symlink_to(self.root/'real')
+        self.p['receipt_dir']=str(self.root/'alias/receipt');self.release()
+        used=[p for p in self.compose_paths() if 'receipt' in p.parts]
+        self.assertTrue(used)
+        for path in self.compose_paths():
+            self.assertEqual(path,path.resolve())
+            self.assertNotIn('current',path.parts);self.assertNotIn('alias',path.parts)
+        self.assertEqual(self.api['Config']['Labels']['com.docker.compose.project.config_files'],str(self.root/'real/receipt/compose.production.json'))
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'real/receipt')
+
+    def test_status_agrees_after_release_and_changes_nothing(self):
+        self.with_link();self.release();self.calls.clear()
+        out=r.Release(self.saved_plan(),self.fake_run).status()
+        self.assertTrue(out['link_matches_running']);self.assertTrue(out['running_matches_its_compose'])
+        self.assertEqual(out['running_compose'],str(self.root/'receipt/compose.production.json'))
+        self.assert_no_activation()
+
+    def test_status_reports_stale_link(self):
+        self.with_link();self.release()
+        self.api['Image']='sha256:'+'d'*64  # Someone activated another image by hand.
+        self.assertFalse(r.Release(self.saved_plan(),self.fake_run).status()['link_matches_running'])
+
+    def test_status_after_automatic_switch_back(self):
+        self.with_link();self.fail_health=True
+        with self.assertRaises(r.ReleaseError):self.release()
+        out=r.Release(self.p,self.fake_run).status()
+        self.assertFalse(out['link_matches_running'])  # 'earlier' holds no deployed receipt in this fixture.
+        self.assertEqual(out['running_compose'],str(self.root/'receipt/compose.rollback.json'))
+        self.assertEqual(out['current_release'],str(self.root/'earlier'))
+
+    def test_status_without_link(self):
+        self.release();out=r.Release(self.saved_plan(),self.fake_run).status()
+        self.assertNotIn('link_matches_running',out);self.assertEqual(out['running_image'],self.p['new_image'])
+
+    def undo(self):return r.Release(self.saved_plan(),self.fake_run).undo()
+
+    def test_switch_back_restores_image_pages_and_link(self):
+        self.with_link();(self.root/'stage/new.html').write_bytes(b'new page')
+        self.p['static']['new.html']={'kind':'page','sha256':r.sha(self.root/'stage/new.html'),'before_sha256':None}
+        self.release();self.calls.clear()
+        self.assertEqual(self.undo()['status'],'rolled_back')
+        self.assertEqual(self.api['Image'],self.p['old_image'])
+        self.assertEqual((self.root/'web/index.html').read_bytes(),b'old page')
+        self.assertFalse((self.root/'web/new.html').exists())
+        self.assertTrue((self.root/'web/assets/new.js').exists())
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'earlier')
+        self.assertEqual(self.read_receipt('rollback.json')['current_link'],'restored')
+        ups=[c for c in self.calls if 'up' in c]
+        self.assertEqual([Path(c[5]) for c in ups],[self.root/'receipt/compose.rollback.json'])
+        self.assertEqual(self.db['State']['StartedAt'],'unchanged')
+
+    def test_switch_back_with_no_previous_release_removes_link(self):
+        self.with_link(previous=False);self.release()
+        self.assertEqual(self.undo()['current_link'],'removed')
+        self.assertFalse(Path(self.p['current_link']).is_symlink())
+
+    def test_switch_back_when_previous_folder_is_gone(self):
+        self.with_link();self.release()
+        (self.root/'earlier/receipt.json').unlink();(self.root/'earlier').rmdir()
+        out=self.undo()
+        self.assertEqual((out['status'],out['current_link']),('rolled_back','removed'))
+        self.assertEqual(self.api['Image'],self.p['old_image'])
+
+    def test_switch_back_refused_after_a_later_release(self):
+        self.with_link();self.release();self.calls.clear()
+        self.api['Image']='sha256:'+'d'*64
+        with self.assertRaises(r.ReleaseError):self.undo()
+        self.assert_no_activation()
+        self.api['Image']=self.p['new_image']
+        self.api['Config']['Labels']['com.docker.compose.config-hash']='later-settings'
+        with self.assertRaises(r.ReleaseError):self.undo()
+        self.assert_no_activation();self.assertEqual((self.root/'web/index.html').read_bytes(),b'new page')
+
+    def test_switch_back_allowed_after_a_later_release_failed(self):
+        self.release();first=self.saved_plan()
+        self.api['Config']['Labels']['com.docker.compose.project.config_files']=str(self.root/'failed/compose.rollback.json')
+        self.assertEqual(r.Release(first,self.fake_run).undo()['status'],'rolled_back')
+        self.assertEqual(self.api['Image'],self.p['old_image'])
+
+    def test_switch_back_refused_when_a_page_changed_since(self):
+        self.release();self.calls.clear();(self.root/'web/index.html').write_bytes(b'later edit')
+        with self.assertRaises(r.ReleaseError):self.undo()
+        self.assert_no_activation();self.assertEqual((self.root/'web/index.html').read_bytes(),b'later edit')
+
+    def test_switch_back_twice_and_of_failed_release_refused(self):
+        self.release();self.undo();self.calls.clear()
+        with self.assertRaises(r.ReleaseError):self.undo()
+        self.assert_no_activation()
+
+    def test_switch_back_failure_is_recorded_and_link_kept(self):
+        self.with_link();self.release();original=self.fake_run
+        def broken(args):
+            if 'up' in args:raise r.ReleaseError('simulated')
+            return original(args)
+        with self.assertRaises(r.ReleaseError):r.Release(self.saved_plan(),broken).undo()
+        self.assertEqual(self.read_receipt('rollback.json')['status'],'rollback_failed')
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'receipt')
+
+    def test_switch_back_respects_lock(self):
+        self.release();self.calls.clear()
+        with r.lock(self.p['lock_file']):
+            with self.assertRaises(r.ReleaseError):self.undo()
         self.assert_no_activation()
 
 

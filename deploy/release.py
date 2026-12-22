@@ -67,6 +67,25 @@ def atomic_bytes(data, path, mode=0o644):
             os.unlink(temp)
 
 
+def read_link(path):
+    """Absolute target of the current-release link, or None when it is absent."""
+    if not os.path.lexists(path):
+        return None
+    require(os.path.islink(path), 'Current-release path exists and is not a link')
+    return os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+
+
+def move_link(path, target):
+    # rename(2) swaps the link in one step; readers see the old or the new target.
+    temp = '%s.new-%d' % (path, os.getpid())
+    try:
+        os.symlink(str(target), temp)
+        os.replace(temp, path)
+    finally:
+        if os.path.lexists(temp):
+            os.unlink(temp)
+
+
 @contextmanager
 def lock(path):
     # The operator supplies the EXISTING shared deployment lock from the runbook.
@@ -117,7 +136,13 @@ class Release:
         require(candidate == expected, 'Effective Compose drift beyond API image')
         require('loader' in before['services'], 'Separately pinned loader is required')
         require(before['services']['loader'].get('image') == p['loader_image'], 'Loader pin mismatch')
-        require(not Path(p['receipt_dir']).exists(), 'Receipt directory already exists; inspect before retry')
+        # Compose records the path it is given, so the receipt is always addressed by its real path.
+        self.root = Path(p['receipt_dir']).resolve()
+        require(not self.root.exists(), 'Receipt directory already exists; inspect before retry')
+        self.link, self.previous = p.get('current_link'), None
+        if self.link is not None:
+            require(os.path.isabs(self.link) and os.path.isdir(os.path.dirname(self.link)), 'Current-release link needs an existing absolute parent')
+            self.previous = read_link(self.link)
         api = self.inspect(p['api_container'])
         labels = api['Config']['Labels']
         require(labels['com.docker.compose.project'] == p['project'], 'Wrong Compose project')
@@ -175,7 +200,7 @@ class Release:
             self.preflight()
             if not apply:
                 return {'status': 'validated', 'production_mutated': False}
-            root = Path(self.p['receipt_dir'])
+            root = self.root
             root.mkdir(mode=0o700)
             # Snapshot effective configs, independent of subsequent input-file edits.
             for name, conf in [('rollback', self.rollback), ('production', self.candidate)]:
@@ -224,18 +249,136 @@ class Release:
                 atomic_bytes(json.dumps(result).encode(), root / 'receipt.json', 0o600)
                 raise ReleaseError('Release failed; ' + result['status'] + '; inspect private receipt') from None
             result = {'status': 'deployed', 'source_commit': self.p['source_commit'], 'image': self.p['new_image']}
+            if self.link is not None:
+                # Last step, after every check. The link is a pointer for people and for --status;
+                # the running container stays the record, so a failure here does not undo the release.
+                result['previous_release'] = self.previous
+                try:
+                    move_link(self.link, root)
+                    result['current_link'] = 'moved'
+                except OSError:
+                    result['current_link'] = 'not_moved'
             atomic_bytes(json.dumps(result).encode(), root / 'receipt.json', 0o600)
+            return result
+
+    def status(self):
+        """Read-only: what is running, and whether the current-release link agrees with it."""
+        p = self.p
+        api = self.inspect(p['api_container'])
+        labels = api['Config']['Labels']
+        running = labels.get('com.docker.compose.project.config_files')
+        out = {'status': 'status', 'running_image': api['Image'],
+               'health': api['State'].get('Health', {}).get('Status'),
+               # The next plan's current_compose must be exactly this path.
+               'running_compose': running}
+
+        def matches(path):
+            # The config hash ignores the file's path; the path label goes stale on a path-only change.
+            try:
+                found = self.compose(path, 'config', '--hash', 'api').split()
+            except (ReleaseError, OSError):
+                return None
+            return len(found) == 2 and found[1] == labels.get('com.docker.compose.config-hash')
+
+        out['running_matches_its_compose'] = matches(running) if running else None
+        link = p.get('current_link')
+        if link is not None:
+            target = read_link(link)
+            out['current_release'] = target
+            agrees = False
+            if target is not None:
+                try:
+                    receipt = json.loads((Path(target) / 'receipt.json').read_text())
+                except (OSError, ValueError):
+                    receipt = {}
+                agrees = (receipt.get('status') == 'deployed' and receipt.get('image') == api['Image']
+                          and not (Path(target) / 'rollback.json').exists()
+                          and matches(Path(target) / 'compose.production.json') is True)
+            out['link_matches_running'] = agrees
+        return out
+
+    def undo(self):
+        """Switch a completed release back to the image and pages it replaced."""
+        p = self.p
+        with lock(p['lock_file']):
+            root = Path(p['receipt_dir']).resolve()
+            receipt = json.loads((root / 'receipt.json').read_text())
+            require(receipt.get('status') == 'deployed' and receipt.get('image') == p['new_image'],
+                    'Receipt is not a completed deployment of this plan')
+            require(not (root / 'rollback.json').exists(), 'This release was already switched back')
+            api = self.inspect(p['api_container'])
+            labels = api['Config']['Labels']
+            require(labels['com.docker.compose.project'] == p['project'], 'Wrong Compose project')
+            # Compared by image and config hash, not by path: after a later release has failed and
+            # switched itself back, the container names that release's rollback file for the same settings.
+            found = self.compose(root / 'compose.production.json', 'config', '--hash', 'api').split()
+            require(api['Image'] == p['new_image'] and len(found) == 2 and
+                    found[1] == labels.get('com.docker.compose.config-hash'),
+                    'Running API is not this release; a later deployment exists')
+            restore = []
+            for name, item in p['static'].items():
+                if item['kind'] == 'asset' or item['before_sha256'] == item['sha256']:
+                    continue  # Assets are retained, as on a failed release.
+                target = child(p['webroot'], name)
+                require(target.exists() and sha(target) == item['sha256'], 'Static file changed since this release: ' + name)
+                data = None
+                if item['before_sha256'] is not None:
+                    data = child(root / 'before', name).read_bytes()
+                    require(hashlib.sha256(data).hexdigest() == item['before_sha256'], 'Saved static copy mismatch: ' + name)
+                restore.append((name, data))
+            link = p.get('current_link')
+            names_this = link is not None and read_link(link) == str(root)
+            self.api = api
+            self.others = {k: v for k, v in self.containers().items() if v['Id'] != api['Id']}
+            failures = []
+            for name, data in restore:
+                try:
+                    target = child(p['webroot'], name)
+                    if data is None:
+                        target.unlink()
+                    else:
+                        atomic_bytes(data, target)
+                except Exception:
+                    failures.append('static restore failed: ' + name)
+            try:
+                self.activate(root / 'compose.rollback.json')
+                self.verify(p['old_image'])
+            except Exception:
+                failures.append('API rollback verification failed')
+            result = {'status': 'rollback_failed' if failures else 'rolled_back', 'failures': failures,
+                      'image': p['old_image']}
+            if link is not None:
+                result['current_link'] = 'unchanged'
+                previous = receipt.get('previous_release')
+                if names_this and not failures:
+                    try:
+                        if previous and (Path(previous) / 'receipt.json').is_file():
+                            move_link(link, previous)
+                            result['current_link'] = 'restored'
+                        else:
+                            # Nothing trustworthy to point at; an absent link is honest, a stale one is not.
+                            os.unlink(link)
+                            result['current_link'] = 'removed'
+                    except OSError:
+                        result['current_link'] = 'not_moved'
+            atomic_bytes(json.dumps(result).encode(), root / 'rollback.json', 0o600)
+            require(not failures, 'Switch back failed; inspect private receipt')
             return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan', required=True, type=Path)
-    parser.add_argument('--apply', action='store_true', help='Activate production (default: preflight only)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true', help='Activate production (default: preflight only)')
+    mode.add_argument('--status', action='store_true', help='Report the running release and the current-release link; changes nothing')
+    mode.add_argument('--rollback', action='store_true', help="Switch a completed release back, using the plan.json saved in its receipt directory")
     args = parser.parse_args()
     try:
         require(args.plan.stat().st_mode & 0o077 == 0, 'Plan must be private (0600)')
-        print(json.dumps(Release(json.loads(args.plan.read_text())).execute(args.apply)))
+        release = Release(json.loads(args.plan.read_text()))
+        result = release.status() if args.status else release.undo() if args.rollback else release.execute(args.apply)
+        print(json.dumps(result))
     except (ReleaseError, OSError, ValueError, KeyError):
         parser.exit(1, 'Release rejected or failed; inspect private inputs/receipt. No secret output emitted.\n')
 
