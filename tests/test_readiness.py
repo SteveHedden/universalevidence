@@ -834,3 +834,36 @@ def test_real_wiring_fails_closed_without_fuseki_and_keeps_paths_out(client, mon
     assert checks["setting:UE_COMPACT_RESULTS_GRAPH"]["reason"] == "not_set"
     assert checks["file:vocabularies/states.ttl"]["status"] == "pass"
     assert str(REPO_ROOT) not in response.text and "127.0.0.1" not in response.text
+
+
+# --- background warm-up ------------------------------------------------------
+
+@pytest.mark.parametrize("status,result,reason", [
+    ({"state": "pending", "timed_out": False, "settled": False}, rd.FAIL, "pending"),
+    ({"state": "started", "timed_out": False, "settled": False}, rd.FAIL, "started"),
+    ({"state": "complete", "timed_out": False, "settled": True}, rd.PASS, "complete"),
+    # A failed or over-long warm-up must not hold readiness forever.
+    ({"state": "failed", "timed_out": False, "settled": True}, rd.PASS, "failed"),
+    ({"state": "started", "timed_out": True, "settled": True}, rd.PASS, "timed_out"),
+])
+def test_readiness_waits_for_the_warm_up_to_settle(monkeypatch, status, result, reason):
+    import api.cache_warming as warming
+
+    monkeypatch.setattr(warming, "warm_up_status", lambda: {"changed_at": 0.0, **status})
+    check = ready_route._warm_up_check()
+    assert (check.name, check.status, check.reason) == ("warm_up", result, reason)
+
+
+def test_unsettled_warm_up_makes_the_report_not_ready(monkeypatch):
+    import api.cache_warming as warming
+
+    monkeypatch.setattr(
+        warming, "warm_up_status",
+        lambda: {"state": "started", "changed_at": 0.0, "timed_out": False, "settled": False},
+    )
+    passing = rd.Report((rd.Check("store", rd.PASS, "ok"),))
+    monkeypatch.setattr(rd, "evaluate", lambda **_: passing)
+    monkeypatch.setattr(ready_route, "_graphs", lambda: {})
+    report = ready_route._evaluate()
+    assert not report.ready
+    assert [check.name for check in report.failures()] == ["warm_up"]
