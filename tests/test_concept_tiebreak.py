@@ -140,3 +140,53 @@ def test_queries_have_total_order_ending_in_concept(
         assert "DESC(?matchType)" in clause
         assert 'BIND("exact" AS ?matchType)' in query
         assert 'BIND("close" AS ?matchType)' in query
+
+
+def test_condition_lookup_label_belongs_to_the_returned_concept(monkeypatch):
+    """A study with several conditions gets the lowest URI and that concept's own label."""
+    rdflib = pytest.importorskip("rdflib")
+    study = "https://universalevidence.com/studies/aea/AEARCTR-0000001"
+    aea_graph = qi._source_graph_uri("aea", qi.AEA_GRAPH_URI)
+    dataset = rdflib.Dataset()
+    matches = rdflib.URIRef(qi.UE + "matchesCondition")
+    pref = rdflib.URIRef(qi.SKOS + "prefLabel")
+    stored = dataset.graph(rdflib.URIRef(aea_graph))
+    taxonomy = dataset.graph(rdflib.URIRef(qi.TAXONOMY_GRAPH_URI))
+    # Labels are chosen so the label that sorts first belongs to the URI that sorts last.
+    for name, label in (("Alpha", "Zebra"), ("Beta", "Apple")):
+        stored.add((rdflib.URIRef(study), matches, rdflib.URIRef(ST + name)))
+        taxonomy.add((rdflib.URIRef(ST + name), pref, rdflib.Literal(label)))
+
+    def run(query):
+        result = dataset.query(query)
+        return [
+            {str(var): str(row[var]) for var in result.vars if row[var] is not None}
+            for row in result
+        ]
+
+    monkeypatch.setattr(qi, "sparql_select", run)
+    assert qi.lookup_condition_concepts([study]) == {study: (ST + "Alpha", "Zebra")}
+
+
+def test_condition_lookup_does_not_depend_on_row_order(monkeypatch):
+    study = "https://universalevidence.com/studies/aea/AEARCTR-0000001"
+    rows = [
+        {"study": study, "conditionUri": ST + "Alpha", "conditionLabel": "Zebra"},
+        {"study": study, "conditionUri": ST + "Beta", "conditionLabel": "Apple"},
+    ]
+    result = _run_both_orders(monkeypatch, rows, lambda: qi.lookup_condition_concepts([study]))
+    assert result == {study: (ST + "Alpha", "Zebra")}
+
+
+def test_matched_outcome_concepts_are_ordered_by_uri(monkeypatch):
+    study = "https://universalevidence.com/studies/who-ictrp/EXAMPLE-1"
+    rows = [
+        {"study": study, "concept": ST + "Beta", "label": "Apple"},
+        {"study": study, "concept": ST + "Alpha", "label": "Zebra"},
+    ]
+    result = _run_both_orders(
+        monkeypatch,
+        rows,
+        lambda: qi.lookup_matched_outcome_concepts([study], qi.WHO_ICTRP_GRAPH_URI),
+    )
+    assert result == {study: [(ST + "Alpha", "Zebra"), (ST + "Beta", "Apple")]}

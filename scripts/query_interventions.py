@@ -1743,6 +1743,9 @@ def lookup_matched_outcome_concepts(study_uris, graph_uri):
         lbl = row.get("label", "")
         if study and uri and lbl:
             result.setdefault(study, []).append((uri, lbl))
+    # Callers show the first concept, so the order must not depend on row order.
+    for concepts in result.values():
+        concepts.sort()
     return result
 
 
@@ -1871,25 +1874,22 @@ def lookup_condition_concepts(study_uris: list[str]) -> dict[str, tuple[str, str
     query = f"""
 PREFIX ue:   <{UE}>
 PREFIX skos: <{SKOS}>
-SELECT ?study (MIN(?cUri) AS ?conditionUri) (SAMPLE(?cLabel) AS ?conditionLabel) WHERE {{
+SELECT ?study ?conditionUri ?conditionLabel WHERE {{
   VALUES ?study {{ {values} }}
   GRAPH <{aea_graph_uri}> {{
-    ?study ue:matchesCondition ?cUri .
+    ?study ue:matchesCondition ?conditionUri .
   }}
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
-    ?cUri skos:prefLabel ?cLabel .
+    ?conditionUri skos:prefLabel ?conditionLabel .
   }}
-}} GROUP BY ?study
+}}
+ORDER BY ?study ?conditionUri ?conditionLabel
 """
-    rows = sparql_select(query)
-    result: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        study = row.get("study")
-        uri = row.get("conditionUri", "")
-        label = row.get("conditionLabel", "")
-        if study and uri and label:
-            result[study] = (uri, label)
-    return result
+    # One condition per study, with that condition's own label. Aggregating the
+    # URI and the label separately could pair one concept's URI with another's label.
+    return _best_concept_per_key(
+        sparql_select(query), "study", "conditionUri", "conditionLabel"
+    )
 
 
 @lru_cache(maxsize=1)
