@@ -4,7 +4,7 @@ PY     := $(VENV)/bin/python
 RUFF   ?= uvx ruff@0.15.2
 STAMP  := $(VENV)/.installed
 
-.PHONY: check lint test-py test-site
+.PHONY: check check-data lint test-py test-site
 check: lint test-py test-site
 
 # Python env pinned to the production lock (plus pytest), matching the Dockerfile's 3.11.
@@ -19,6 +19,11 @@ lint:
 
 test-py: $(STAMP)
 	$(PY) -m pytest -p no:cacheprovider -q
+
+# Also runs the tests that need data files kept outside the repository. Not part of `check`:
+# its result depends on which copy of those files is present.
+check-data: $(STAMP)
+	UE_TEST_DATA=1 $(PY) -m pytest -p no:cacheprovider -q
 
 # Typecheck plus unit tests; `npm run build` is excluded (slow, rewrites generated files).
 test-site:

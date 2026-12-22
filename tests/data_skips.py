@@ -1,5 +1,7 @@
-"""Tests that need a gitignored data file; skipped only while that file is absent.
-Map: test node id -> repo-relative asset path."""
+"""Tests that need a data file kept outside the repository (gitignored crosswalks, mirrors, raw
+registry files, saved snapshots). Skipped unless UE_TEST_DATA=1; see conftest.py.
+Map: test node id -> the first missing file observed on a clean checkout. A test may need more
+than one such file, and these tests have not been verified against any particular copy of the data."""
 
 DATA_SKIPS = {'tests/test_contextual_score_units.py::test_exact_identity_allows_source_unit_without_conversion[Z-score]': 'vocabularies/crosswalks/ctgov-interventions-crosswalk.ttl',
  'tests/test_contextual_score_units.py::test_exact_identity_allows_source_unit_without_conversion[score on a scale]': 'vocabularies/crosswalks/ctgov-interventions-crosswalk.ttl',
@@ -151,4 +153,5 @@ DATA_SKIPS = {'tests/test_contextual_score_units.py::test_exact_identity_allows_
  'tests/test_task267_review_fixes.py::test_optional_label_failure_retains_known_outcome_identities': 'vocabularies/crosswalks/ctgov-interventions-crosswalk.ttl',
  'tests/test_task267_review_fixes.py::test_optional_state_enrichment_keeps_discovery_and_marks_partial': 'vocabularies/crosswalks/ctgov-interventions-crosswalk.ttl',
  'tests/test_task267_review_fixes.py::test_required_specific_mapping_still_fails_closed': 'vocabularies/crosswalks/ctgov-interventions-crosswalk.ttl',
- 'tests/test_vocabulary_release.py::test_hospital_outcomes_do_not_migrate_to_educational_admissions': 'vocabularies/crosswalks/isrctn-outcomes-crosswalk.ttl'}
+ 'tests/test_vocabulary_release.py::test_hospital_outcomes_do_not_migrate_to_educational_admissions': 'vocabularies/crosswalks/isrctn-outcomes-crosswalk.ttl',
+ 'tests/test_task267_search.py::test_saved_stunting_results_join_intervention_search_without_adding_studies': 'saved search snapshots outside the repository'}
