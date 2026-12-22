@@ -59,6 +59,12 @@ async def lifespan(app: FastAPI):
     # the six-second request deadline: synchronous Fuseki work cannot be
     # cancelled once delegated to a worker thread.
     await asyncio.to_thread(prewarm_graph_direct_state_crosswalks)
+    # The graph route keeps its own parsed taxonomy graphs, separate from the
+    # ones warmed above. Parse them here so the first graph request does not
+    # spend seconds on it while the caller waits.
+    from api.routes.graph_v2 import _intervention_graph, _state_graph
+    await asyncio.to_thread(_state_graph)
+    await asyncio.to_thread(_intervention_graph)
     from api.cache_warming import warm_common_queries
     cache_warm_task = asyncio.create_task(warm_common_queries())
     yield
