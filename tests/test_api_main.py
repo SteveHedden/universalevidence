@@ -52,6 +52,10 @@ def test_query_endpoint_forwards_uri_axes_to_async_dispatcher(monkeypatch):
             "title": "Integrated Sanitation and Nutrition Behavior Change in Kenya",
             "url": None,
             "intervention": None,
+            "intervention_concept": None,
+            "intervention_concept_uri": None,
+            "condition_concept": None,
+            "condition_concept_uri": None,
             "country": None,
             "status": None,
             "year": 2019,
@@ -112,19 +116,35 @@ def test_query_endpoint_rejects_missing_axes():
 def test_query_endpoint_rejects_stale_compact_names():
     response = client.get("/query", params={"condition": "uec:ChildMalnutrition"})
 
+    # Non-URI values go through slug resolution; a stale compact name matches no concept.
     assert response.status_code == 400
-    assert response.json()["detail"] == "condition must be a full universalevidence.com vocabulary URI"
+    assert response.json()["detail"] == (
+        "Unknown condition 'uec:ChildMalnutrition'. "
+        "Use /taxonomy/condition?q=uec:ChildMalnutrition to find the right URI."
+    )
 
 
 def test_query_endpoint_rejects_axis_uri_under_wrong_vocabulary():
+    # condition/outcome/state accept any URI under the shared vocab/ prefix (concepts may live in
+    # conditions/, outcomes/ or states/); intervention and region keep their own namespaces.
     response = client.get(
         "/query",
-        params={"condition": "https://universalevidence.com/vocab/outcomes/UnderFiveMortality"},
+        params={"intervention": "https://universalevidence.com/vocab/outcomes/UnderFiveMortality"},
     )
 
     assert response.status_code == 400
     assert response.json()["detail"] == (
-        "condition must be a full URI under https://universalevidence.com/vocab/conditions/"
+        "intervention must be a full URI under one of: https://universalevidence.com/vocab/interventions/"
+    )
+
+    response = client.get(
+        "/query",
+        params={"condition": "https://example.org/vocab/conditions/UnderFiveMortality"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "condition must be a full URI under one of: https://universalevidence.com/vocab/"
     )
 
 

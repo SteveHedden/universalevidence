@@ -203,7 +203,7 @@ def test_term_route_returns_branded_html_for_browser_accept():
     assert '<a class="brand-link" href="/" aria-label="Universal Evidence home">' in body
     assert '<main class="page-shell">' in body
     assert '<article class="term-card">' in body
-    assert '<span class="vocabulary-badge">Conditions &amp; outcomes</span>' in body
+    assert '<span class="vocabulary-badge" data-nosnippet>Conditions &amp; outcomes</span>' in body
     assert "<h1>Child malnutrition</h1>" in body
     assert '<h2 id="definition-title">Definition</h2>' in body
     assert '<h2 id="broader-title">Broader concepts</h2>' in body
@@ -228,7 +228,7 @@ def test_source_html_uses_source_metadata_without_hierarchy_sections():
 
     assert response.status_code == 200
     body = response.text
-    assert '<span class="vocabulary-badge">Evidence sources</span>' in body
+    assert '<span class="vocabulary-badge" data-nosnippet>Evidence sources</span>' in body
     assert "<h1>ClinicalTrials.gov</h1>" in body
     assert '<h2 id="description-title">About this source</h2>' in body
     assert '<h2 id="source-details-title">Source details</h2>' in body
@@ -353,7 +353,7 @@ def test_region_html_includes_explicit_geonames_narrower_links():
 
     assert response.status_code == 200
     body = response.text
-    assert '<span class="vocabulary-badge">Regions</span>' in body
+    assert '<span class="vocabulary-badge" data-nosnippet>Regions</span>' in body
     assert '<section class="term-section definition"' not in body
     assert "Definition</h2>" not in body
     assert "Broader concepts" in body

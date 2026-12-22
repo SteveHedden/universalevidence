@@ -228,16 +228,20 @@ def test_taxonomy_fuseki_failure_returns_502(monkeypatch):
     assert response.json()["detail"] == "Taxonomy search service unavailable"
 
 
-def test_build_taxonomy_query_matches_labels_alt_labels_and_definitions():
+def test_build_taxonomy_query_matches_labels_and_alt_labels_not_definitions():
     query = taxonomy.build_taxonomy_query(
         "https://universalevidence.com/ontology/Challenge",
-        "malnut",
+        "MalNut",
     )
+    search = taxonomy.sparql_string("malnut")
 
     assert "rdfs:label" in query
     assert "skos:prefLabel" in query
     assert "skos:altLabel" in query
-    assert "skos:definition" in query
+    assert f"CONTAINS(LCASE(STR(?label)), {search})" in query
+    assert f'CONTAINS(LCASE(STR(COALESCE(?altLabel, ""))), {search})' in query
+    # Autocomplete matches label and altLabel only (as does the in-memory flat-cache search).
+    assert "skos:definition" not in query
     assert "https://universalevidence.com/graph/ue-taxonomy" in query
 
 

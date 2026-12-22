@@ -14,7 +14,7 @@ from rdflib.namespace import RDF, SKOS
 
 import api.main as api_main
 import api.routes.query_v2 as query_v2_route
-from api.query_v2_cache import QueryV2Cache
+from api.query_v2_cache import CACHE_NAMESPACE, QueryV2Cache
 import scripts.query_v2 as query_v2_engine
 from scripts.query_v2 import (
     AXES,
@@ -136,7 +136,9 @@ def test_canonical_request_sorts_deduplicates_and_cache_key_includes_logic():
     assert first.values["condition"] == tuple(sorted((MALARIA, MALNUTRITION)))
     assert QueryV2Cache.canonical_key(first) == QueryV2Cache.canonical_key(second)
     assert QueryV2Cache.canonical_key(first) != QueryV2Cache.canonical_key(changed_logic)
-    assert QueryV2Cache.canonical_key(first).startswith("query-v2-envelope-2-live-results|")
+    # The namespace is a version stamp that is bumped deliberately; follow the constant, not a literal.
+    assert CACHE_NAMESPACE.startswith("query-v2-envelope-")
+    assert QueryV2Cache.canonical_key(first).startswith(f"{CACHE_NAMESPACE}|")
     assert '"taxonomy_version":"process-local-fuseki"' in QueryV2Cache.canonical_key(first)
     assert '"dataset_version":"process-local-fuseki"' in QueryV2Cache.canonical_key(first)
 
@@ -158,6 +160,10 @@ def test_planner_pushes_every_cross_axis_predicate_into_each_branch():
 
 def test_graph_applies_one_post_union_source_cap_and_keeps_complete_rows():
     calls: list[dict[str, str]] = []
+    # CT.gov has its own, larger per-source cap; feed 50 studies more than it allows.
+    cap = query_v2_engine.source_study_limit("ctgov")
+    assert cap > query_v2_engine.UNIQUE_STUDY_LIMIT
+    per_branch = (cap + 50) // 2
 
     def branch_rows(state: str, start: int) -> list[dict[str, Any]]:
         return [
@@ -170,7 +176,7 @@ def test_graph_applies_one_post_union_source_cap_and_keeps_complete_rows():
                 "intervention_concept": intervention.rsplit("/", 1)[-1],
                 "outcomes": [],
             }
-            for study_index in range(start, start + 75)
+            for study_index in range(start, start + per_branch)
             for intervention in (RUTF, CASH)
         ]
 
@@ -178,7 +184,7 @@ def test_graph_applies_one_post_union_source_cap_and_keeps_complete_rows():
         "ctgov",
         {
             (("state", STUNTING),): branch_rows(STUNTING, 0),
-            (("state", WASTING),): branch_rows(WASTING, 75),
+            (("state", WASTING),): branch_rows(WASTING, per_branch),
         },
         calls,
     )
@@ -191,8 +197,8 @@ def test_graph_applies_one_post_union_source_cap_and_keeps_complete_rows():
     )
 
     retained_ids = {row["study_id"] for row in rows}
-    assert len(retained_ids) == query_v2_engine.UNIQUE_STUDY_LIMIT
-    assert len(rows) == 2 * query_v2_engine.UNIQUE_STUDY_LIMIT
+    assert len(retained_ids) == cap
+    assert len(rows) == 2 * cap
     assert all(
         {
             row["intervention_concept_uri"]
@@ -202,7 +208,7 @@ def test_graph_applies_one_post_union_source_cap_and_keeps_complete_rows():
         == {RUTF, CASH}
         for study_id in retained_ids
     )
-    assert meta["returned_unique_studies"] == query_v2_engine.UNIQUE_STUDY_LIMIT
+    assert meta["returned_unique_studies"] == cap
     assert meta["truncated"] is True
     assert meta["approximate"] is True
     assert meta["reason"] == "source_limit"
