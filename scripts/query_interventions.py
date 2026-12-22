@@ -755,7 +755,7 @@ PREFIX ue:   <{UE}>
 PREFIX skos: <{SKOS}>
 SELECT ?name WHERE {{
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
-    ?country ue:iso3166Alpha2 "{iso}" ;
+    ?country ue:iso3166Alpha2 {sparql_string(iso)} ;
              skos:prefLabel ?name .
   }}
 }} LIMIT 1

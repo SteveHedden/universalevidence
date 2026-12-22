@@ -731,3 +731,34 @@ def test_taxonomy_search_plain_text_is_unchanged():
 def test_taxonomy_route_rejects_unknown_class_without_querying(client, no_transport):
     assert client.get("/taxonomy/unknown", params={"q": "malaria"}).status_code == 400
     assert client.get("/taxonomy/unknown/tree").status_code == 400
+
+
+# --- legacy country parameter and the store-read country code ----------------
+
+REGION = "https://sws.geonames.org/1234567/"
+
+
+@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+def test_v1_country_given_as_an_iri_is_held_to_the_region_rule(client, no_transport, character):
+    value = inside(REGION, character)
+    for route in ("/query", "/graph"):
+        response = client.get(route, params={"condition": CONDITION, "country": value})
+        assert response.status_code == 422
+
+
+def test_v1_country_iri_outside_the_region_prefixes_is_refused(client, no_transport):
+    response = client.get(
+        "/query", params={"condition": CONDITION, "country": "https://example.org/place"}
+    )
+    assert response.status_code == 422
+
+
+def test_country_code_read_from_the_store_goes_through_the_serialiser(monkeypatch):
+    import query_interventions as v1
+
+    seen = []
+    monkeypatch.setattr(v1, "sparql_select", lambda query, *a, **k: seen.append(query) or [])
+    code = 'A' + chr(34) + 'B'
+    v1.country_name_from_iso(code)
+    assert v1.sparql_string(code) in seen[0]
+    assert f'"{code}"' not in seen[0]
