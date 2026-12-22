@@ -19,12 +19,13 @@ class ReleaseTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.calls = []
         old, new = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
-        self.p = dict(schema=1, project='fixture', source_checkout=str(self.root), source_commit='c'*40,
+        self.p = dict(schema=1, project='fixture', source_checkout=str(self.root/'src'), source_commit='c'*40,
                       old_image=old, new_image=new, loader_image='loader:pinned',
                       api_container='api', runtime_bundle=str(self.root/'runtime'),
                       current_compose=str(self.root/'current.json'), candidate_compose=str(self.root/'candidate.json'),
                       receipt_dir=str(self.root/'receipt'), static_root=str(self.root/'stage'),
                       webroot=str(self.root/'web'), lock_file=str(self.root/'lock'), health_attempts=1, health_interval=0)
+        (self.root/'src').mkdir()
         (self.root/'runtime').write_bytes(b'private bundle')
         self.p['runtime_sha256'] = r.sha(self.root/'runtime')
         self.conf = {'name':'fixture', 'services':{'api':{'image':old,'environment':{'SECRET':'preserved'},'volumes':['data:/data:ro']},'loader':{'image':'loader:pinned'},'fuseki':{'image':'db:pinned'}},'volumes':{'data':{'name':'existing'}}}
@@ -38,10 +39,14 @@ class ReleaseTests(unittest.TestCase):
         (self.root/'stage/index.html').write_bytes(b'new page')
         (self.root/'stage/assets/new.js').write_bytes(b'new asset')
         self.p['static']={name:{'kind':kind,'sha256':r.sha(self.root/'stage'/name),'before_sha256':r.sha(self.root/'web'/name) if (self.root/'web'/name).exists() else None} for name,kind in [('index.html','page'),('assets/new.js','asset')]}
-        labels={'com.docker.compose.config-hash':'baseline-hash','com.docker.compose.project':'fixture','com.docker.compose.project.config_files':self.p['current_compose']}
+        labels={'com.docker.compose.config-hash':self.config_hash(self.conf),'com.docker.compose.project':'fixture','com.docker.compose.project.config_files':self.p['current_compose']}
         self.api={'Id':'api-id','Image':old,'Config':{'Env':['SECRET=preserved'],'Labels':labels},'Mounts':[{'Source':'data','Destination':'/data','RW':False}],'State':{'Health':{'Status':'healthy'},'StartedAt':'original','Status':'running'}}
         self.db={'Id':'db-id','Image':'db:pinned','State':{'StartedAt':'unchanged','Status':'running'}}
         self.fail_health = False
+
+    def config_hash(self, conf):
+        # Like Compose: the hash follows the service's settings, image included, and ignores the file's path.
+        return r.hashlib.sha256(json.dumps(conf['services']['api'],sort_keys=True).encode()).hexdigest()
 
     def save_config(self, key, value):
         path=Path(self.p[key]);path.write_text(json.dumps(value));path.chmod(0o600)
@@ -58,11 +63,12 @@ class ReleaseTests(unittest.TestCase):
             return json.dumps([self.db if args[2]=='db-id' else self.api])
         if args[:2]==['docker','compose']:
             path=Path(args[5]);conf=json.loads(path.read_text())
-            if args[6:] == ['config','--hash','api']:return 'api baseline-hash'
+            if args[6:] == ['config','--hash','api']:return 'api '+self.config_hash(conf)
             if args[6]=='config':return json.dumps(conf)
             self.assertEqual(args[6:],['up','-d','--no-deps','--no-build','api'])
             self.api['Image']=conf['services']['api']['image']
             self.api['Config']['Labels']['com.docker.compose.project.config_files']=args[5]
+            self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(conf)
             self.api['State']['Health']['Status']='unhealthy' if self.fail_health and self.api['Image']==self.p['new_image'] else 'healthy'
             return ''
         raise AssertionError(args)
@@ -194,7 +200,7 @@ class ReleaseTests(unittest.TestCase):
         self.assert_no_activation()
 
 
-    # Current-release link, status and standalone switch back.
+    # Current-release link and status.
 
     def with_link(self, previous=True):
         self.p['current_link']=str(self.root/'current')
@@ -280,75 +286,46 @@ class ReleaseTests(unittest.TestCase):
         self.release();out=r.Release(self.saved_plan(),self.fake_run).status()
         self.assertNotIn('link_matches_running',out);self.assertEqual(out['running_image'],self.p['new_image'])
 
-    def undo(self):return r.Release(self.saved_plan(),self.fake_run).undo()
+    def test_receipt_exists_before_the_link_moves(self):
+        self.with_link();seen=[]
+        def capture(path,target):
+            seen.append(json.loads((Path(target)/'receipt.json').read_text()));raise OSError('simulated')
+        with patch.object(r,'move_link',side_effect=capture):self.release()
+        self.assertEqual((seen[0]['status'],seen[0]['current_link']),('deployed','pending'))
 
-    def test_switch_back_restores_image_pages_and_link(self):
-        self.with_link();(self.root/'stage/new.html').write_bytes(b'new page')
-        self.p['static']['new.html']={'kind':'page','sha256':r.sha(self.root/'stage/new.html'),'before_sha256':None}
-        self.release();self.calls.clear()
-        self.assertEqual(self.undo()['status'],'rolled_back')
-        self.assertEqual(self.api['Image'],self.p['old_image'])
-        self.assertEqual((self.root/'web/index.html').read_bytes(),b'old page')
-        self.assertFalse((self.root/'web/new.html').exists())
-        self.assertTrue((self.root/'web/assets/new.js').exists())
-        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'earlier')
-        self.assertEqual(self.read_receipt('rollback.json')['current_link'],'restored')
-        ups=[c for c in self.calls if 'up' in c]
-        self.assertEqual([Path(c[5]) for c in ups],[self.root/'receipt/compose.rollback.json'])
-        self.assertEqual(self.db['State']['StartedAt'],'unchanged')
+    def test_receipt_directory_that_is_a_link_is_rejected(self):
+        (self.root/'real').mkdir();(self.root/'receipt').symlink_to(self.root/'real/missing')
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation();self.assertFalse((self.root/'real/missing').exists())
 
-    def test_switch_back_with_no_previous_release_removes_link(self):
-        self.with_link(previous=False);self.release()
-        self.assertEqual(self.undo()['current_link'],'removed')
-        self.assertFalse(Path(self.p['current_link']).is_symlink())
+    def test_link_inside_published_or_source_directories_is_rejected(self):
+        for where in ('web','stage','src'):
+            self.p['current_link']=str(self.root/where/'current')
+            with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation()
 
-    def test_switch_back_when_previous_folder_is_gone(self):
+    def test_status_reports_a_path_that_is_not_a_link(self):
+        self.with_link(previous=False);(self.root/'current').mkdir()
+        out=r.Release(self.p,self.fake_run).status()
+        self.assertEqual((out['current_link_problem'],out['link_matches_running']),('not a link',False))
+
+    def test_status_survives_a_container_without_labels(self):
+        self.with_link();self.api['Config']['Labels']=None
+        out=r.Release(self.p,self.fake_run).status()
+        self.assertIsNone(out['running_compose']);self.assertFalse(out['link_matches_running'])
+
+    def test_status_reports_when_released_files_were_replaced(self):
         self.with_link();self.release()
-        (self.root/'earlier/receipt.json').unlink();(self.root/'earlier').rmdir()
-        out=self.undo()
-        self.assertEqual((out['status'],out['current_link']),('rolled_back','removed'))
-        self.assertEqual(self.api['Image'],self.p['old_image'])
+        status=lambda:r.Release(self.saved_plan(),self.fake_run).status()
+        self.assertTrue(status()['link_release_files_live'])
+        (self.root/'web/index.html').write_bytes(b'a later page')
+        out=status();self.assertFalse(out['link_release_files_live']);self.assertTrue(out['link_matches_running'])
 
-    def test_switch_back_refused_after_a_later_release(self):
-        self.with_link();self.release();self.calls.clear()
-        self.api['Image']='sha256:'+'d'*64
-        with self.assertRaises(r.ReleaseError):self.undo()
-        self.assert_no_activation()
-        self.api['Image']=self.p['new_image']
-        self.api['Config']['Labels']['com.docker.compose.config-hash']='later-settings'
-        with self.assertRaises(r.ReleaseError):self.undo()
-        self.assert_no_activation();self.assertEqual((self.root/'web/index.html').read_bytes(),b'new page')
-
-    def test_switch_back_allowed_after_a_later_release_failed(self):
-        self.release();first=self.saved_plan()
-        self.api['Config']['Labels']['com.docker.compose.project.config_files']=str(self.root/'failed/compose.rollback.json')
-        self.assertEqual(r.Release(first,self.fake_run).undo()['status'],'rolled_back')
-        self.assertEqual(self.api['Image'],self.p['old_image'])
-
-    def test_switch_back_refused_when_a_page_changed_since(self):
-        self.release();self.calls.clear();(self.root/'web/index.html').write_bytes(b'later edit')
-        with self.assertRaises(r.ReleaseError):self.undo()
-        self.assert_no_activation();self.assertEqual((self.root/'web/index.html').read_bytes(),b'later edit')
-
-    def test_switch_back_twice_and_of_failed_release_refused(self):
-        self.release();self.undo();self.calls.clear()
-        with self.assertRaises(r.ReleaseError):self.undo()
-        self.assert_no_activation()
-
-    def test_switch_back_failure_is_recorded_and_link_kept(self):
-        self.with_link();self.release();original=self.fake_run
-        def broken(args):
-            if 'up' in args:raise r.ReleaseError('simulated')
-            return original(args)
-        with self.assertRaises(r.ReleaseError):r.Release(self.saved_plan(),broken).undo()
-        self.assertEqual(self.read_receipt('rollback.json')['status'],'rollback_failed')
-        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'receipt')
-
-    def test_switch_back_respects_lock(self):
-        self.release();self.calls.clear()
-        with r.lock(self.p['lock_file']):
-            with self.assertRaises(r.ReleaseError):self.undo()
-        self.assert_no_activation()
+    def test_status_takes_no_lock_and_writes_nothing(self):
+        self.with_link();self.release()
+        before={q:q.stat().st_mtime_ns for q in self.root.rglob('*')}
+        with r.lock(self.p['lock_file']):r.Release(self.saved_plan(),self.fake_run).status()
+        self.assertEqual(before,{q:q.stat().st_mtime_ns for q in self.root.rglob('*')})
 
 
 if __name__=='__main__':unittest.main()
