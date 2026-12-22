@@ -73,6 +73,22 @@ def _graphs() -> dict[str, str]:
     }
 
 
+def _warm_up_check() -> readiness.Check:
+    """Hold readiness until the background warm-up has settled.
+
+    Early requests compete with the warm-up and can come back short, so traffic
+    should not arrive before it ends. A failed or timed-out warm-up counts as
+    settled: it is an optimisation and must not hold readiness forever.
+    """
+    from api.cache_warming import warm_up_status
+
+    status = warm_up_status()
+    reason = "timed_out" if status["timed_out"] else str(status["state"])
+    return readiness.Check(
+        "warm_up", readiness.PASS if status["settled"] else readiness.FAIL, reason
+    )
+
+
 def _evaluate() -> readiness.Report:
     report = readiness.evaluate(
         env=dict(os.environ),
@@ -81,6 +97,7 @@ def _evaluate() -> readiness.Report:
         read_text=_read_text,
         run_query=_run_query,
     )
+    report = readiness.Report(report.checks + (_warm_up_check(),))
     if not report.ready:
         logger.warning(
             "Readiness failed: %s",
