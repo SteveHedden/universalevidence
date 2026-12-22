@@ -24,10 +24,10 @@ WARM_INTERVAL_SECONDS = 0.25
 
 def _max_wait_seconds() -> float:
     try:
-        value = float(os.getenv("CACHE_WARM_MAX_WAIT_SECONDS", "120"))
+        value = float(os.getenv("CACHE_WARM_MAX_WAIT_SECONDS", "300"))
     except ValueError:
-        return 120.0
-    return value if value > 0 else 120.0
+        return 300.0
+    return value if value > 0 else 300.0
 
 
 # A readiness check may wait for the warm-up, but never longer than this. The
