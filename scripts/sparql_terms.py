@@ -3,7 +3,9 @@
 Every value that is not a compile-time constant must pass through one of
 these functions before it is placed in query text:
 
-* ``sparql_iri`` for IRIs (rejects; never escapes),
+* ``sparql_iri`` for IRIs (rejects; never escapes; exactly the grammar, so
+  identifiers already held in the store are accepted),
+* ``is_request_iri`` for IRIs taken from a request (stricter than the grammar),
 * ``sparql_string`` for string literals (escapes),
 * ``sparql_integer`` for numeric positions such as LIMIT and OFFSET,
 * ``concept_iri`` for request-supplied taxonomy identifiers, which must
@@ -35,9 +37,11 @@ IRI_SCHEMES = ("http://", "https://")
 #   IRIREF ::= '<' ([^<>"{}|^`\]-[#x00-#x20])* '>'
 _IRIREF_EXCLUDED = frozenset('<>"{}|^`\\')
 
-# Beyond the grammar: no control, format, surrogate or separator characters
-# of any kind. No identifier in this project contains one.
-_REJECTED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zs", "Zl", "Zp"})
+# Request-supplied concept identifiers are held to more than the grammar: no
+# control, format or separator characters of any kind. No vocabulary identifier
+# contains one. Identifiers read back from the store are held to the grammar
+# only, because stored study identifiers do contain C1 control characters.
+_CONCEPT_REJECTED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zs", "Zl", "Zp"})
 
 # SPARQL 1.1 grammar, production [160]: ECHAR ::= '\' [tbnrf\"']
 _ECHAR = {
@@ -56,9 +60,17 @@ class SparqlTermError(ValueError):
 
 
 def _iri_character_allowed(character: str) -> bool:
+    """The IRIREF production, plus surrogates, which cannot be encoded."""
     if ord(character) <= 0x20 or character in _IRIREF_EXCLUDED:
         return False
-    return unicodedata.category(character) not in _REJECTED_CATEGORIES
+    return not 0xD800 <= ord(character) <= 0xDFFF
+
+
+def _concept_character_allowed(character: str) -> bool:
+    return (
+        _iri_character_allowed(character)
+        and unicodedata.category(character) not in _CONCEPT_REJECTED_CATEGORIES
+    )
 
 
 def is_sparql_iri(value: object) -> bool:
@@ -67,6 +79,13 @@ def is_sparql_iri(value: object) -> bool:
         isinstance(value, str)
         and value.startswith(IRI_SCHEMES)
         and all(_iri_character_allowed(character) for character in value)
+    )
+
+
+def is_request_iri(value: object) -> bool:
+    """The stricter rule for an IRI taken from a request rather than the store."""
+    return is_sparql_iri(value) and all(
+        _concept_character_allowed(character) for character in value
     )
 
 
@@ -95,7 +114,7 @@ def concept_iri(axis: str, value: str) -> str:
         or not value.startswith(prefixes)
     ):
         raise SparqlTermError(f"{axis} must be a canonical HTTPS taxonomy URI")
-    if not is_sparql_iri(value):
+    if not all(_concept_character_allowed(character) for character in value):
         raise SparqlTermError(f"{axis} contains a character that is not allowed")
     return value
 

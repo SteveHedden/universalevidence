@@ -74,6 +74,10 @@ BEYOND_GRAMMAR = {
 }
 FORBIDDEN = {**GRAMMAR_EXCLUDED, **CONTROL_AND_SPACE, **BEYOND_GRAMMAR}
 FORBIDDEN_PARAMS = [pytest.param(char, id=name) for name, char in FORBIDDEN.items()]
+# What the grammar itself forbids: the rule for query builders, which also take store-held identifiers.
+GRAMMAR_FORBIDDEN_PARAMS = [
+    pytest.param(char, id=name) for name, char in {**GRAMMAR_EXCLUDED, **CONTROL_AND_SPACE}.items()
+]
 
 
 def inside(value: str, character: str) -> str:
@@ -132,7 +136,19 @@ def test_valid_iri_is_wrapped_unchanged(value):
     assert sparql_iri(value) == f"<{value}>"
 
 
-@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+@pytest.mark.parametrize("character", list(BEYOND_GRAMMAR.values()), ids=list(BEYOND_GRAMMAR))
+def test_store_iri_follows_the_grammar_but_concept_iri_is_stricter(character):
+    # Stored study identifiers contain C1 control characters, so identifiers read
+    # back from the store are held to the grammar only; request values are not.
+    assert sparql_iri(inside(STATE, character)) == f"<{inside(STATE, character)}>"
+    with pytest.raises(SparqlTermError):
+        concept_iri("state", inside(STATE, character))
+
+
+@pytest.mark.parametrize(
+    "character",
+    [pytest.param(char, id=name) for name, char in {**GRAMMAR_EXCLUDED, **CONTROL_AND_SPACE}.items()],
+)
 @pytest.mark.parametrize("position", ["appended", "inside", "prepended"])
 def test_iri_with_one_forbidden_character_is_rejected(character, position):
     value = {
@@ -585,7 +601,7 @@ def test_who_builder_embeds_valid_identifier_unchanged(axis):
 
 
 @pytest.mark.parametrize("axis", V1_AXES)
-@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+@pytest.mark.parametrize("character", GRAMMAR_FORBIDDEN_PARAMS)
 def test_who_builder_rejects_one_forbidden_character(axis, character):
     with pytest.raises(ValueError):
         v1.build_who_ictrp_crosswalk_query({axis: AXIS_VALUES[axis] + character})
@@ -598,7 +614,7 @@ def test_aea_builder_embeds_valid_identifier_unchanged(axis):
 
 
 @pytest.mark.parametrize("axis", V1_AXES)
-@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+@pytest.mark.parametrize("character", GRAMMAR_FORBIDDEN_PARAMS)
 def test_aea_builder_rejects_one_forbidden_character(axis, character):
     with pytest.raises(ValueError):
         v1.build_aea_crosswalk_sparql_query({axis: AXIS_VALUES[axis] + character})
@@ -648,7 +664,7 @@ def test_label_lookup_serialises_each_text_as_literal(monkeypatch):
     assert '"cash transfer" "say \\"x\\""' in sent[0]
 
 
-@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+@pytest.mark.parametrize("character", GRAMMAR_FORBIDDEN_PARAMS)
 def test_v2_selector_rejects_one_forbidden_character(character):
     with pytest.raises(ValueError):
         graph_v2_route._stored_axis_requirement("state", STATE + character)
@@ -685,7 +701,7 @@ def test_concept_lookup_embeds_valid_identifier_unchanged(monkeypatch):
     assert sent[0].count(f"<{STATE}>") == 4
 
 
-@pytest.mark.parametrize("character", FORBIDDEN_PARAMS)
+@pytest.mark.parametrize("character", GRAMMAR_FORBIDDEN_PARAMS)
 def test_concept_lookup_rejects_one_forbidden_character(monkeypatch, character):
     sent = _lookup_without_local_file(monkeypatch)
     with pytest.raises(ValueError):

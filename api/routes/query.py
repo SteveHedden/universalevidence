@@ -29,7 +29,7 @@ from api.graph_v2_cache import graph_v2_cache
 from api.query_cache import query_result_cache
 
 from isrctn_metadata import copy_metadata
-from sparql_terms import is_sparql_iri
+from sparql_terms import is_request_iri
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ def _validate_axis_uri(axis: str, value: str) -> str:
             status_code=400,
             detail=f"{axis} must be a full URI under one of: {', '.join(prefixes)}",
         )
-    if not is_sparql_iri(value):
+    if not is_request_iri(value):
         raise HTTPException(
             status_code=422,
             detail=f"{axis} contains a character that is not allowed",
