@@ -300,7 +300,7 @@ class Release:
                 if not plan['static']:
                     return None  # Nothing was published, so there is nothing to compare.
                 return all(sha(child(plan['webroot'], name)) == item['sha256'] for name, item in plan['static'].items())
-            except (ReleaseError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            except (ReleaseError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 return None
 
         out['running_matches_its_compose'] = matches(running) if running else None
@@ -341,7 +341,7 @@ def main():
         release = Release(json.loads(args.plan.read_text()))
         result = release.status() if args.status else release.execute(args.apply)
         print(json.dumps(result))
-    except (ReleaseError, OSError, ValueError, KeyError):
+    except (ReleaseError, OSError, ValueError, KeyError, RecursionError):
         parser.exit(1, 'Release rejected or failed; inspect private inputs/receipt. No secret output emitted.\n')
 
 

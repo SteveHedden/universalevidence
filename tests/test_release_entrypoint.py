@@ -389,4 +389,12 @@ class ReleaseTests(unittest.TestCase):
         self.p['current_link']=5
         self.assertEqual(r.Release(self.p,self.fake_run).status()['current_link_problem'],'not a link')
 
+    def test_status_survives_deeply_nested_release_files(self):
+        self.with_link(previous=False);self.release();receipt=Path(self.p['receipt_dir']);deep='['*200000+']'*200000
+        (receipt/'receipt.json').write_text(deep)
+        out=r.Release(self.p,self.fake_run).status()
+        self.assertEqual((out['link_matches_running'],out['link_release_files_live']),(False,True))
+        (receipt/'plan.json').write_text(deep)
+        self.assertIsNone(r.Release(self.p,self.fake_run).status()['link_release_files_live'])
+
 if __name__=='__main__':unittest.main()
