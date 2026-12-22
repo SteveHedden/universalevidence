@@ -102,7 +102,7 @@ export type QueryV2SourceMeta = {
   returned_unique_studies: number;
   truncated: boolean;
   approximate: boolean;
-  reason: "unsupported_admin_level" | "budget_exhausted" | "upstream_unavailable" | "upstream_error" | "state_enrichment_unavailable" | null;
+  reason: "unsupported_admin_level" | "budget_exhausted" | "upstream_unavailable" | "upstream_error" | "state_enrichment_unavailable" | "unknown_region" | null;
 };
 
 export type QueryV2Meta = {
