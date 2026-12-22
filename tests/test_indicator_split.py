@@ -27,9 +27,11 @@ def test_indicator_uri_resolves_through_existing_vocab_route():
     assert result.label=='SDG 2.2.1 under-five stunting prevalence'
 
 def test_loader_uses_pinned_release_and_teacher_targets_indicator_asset():
-    # The loader publishes the pinned taxonomy-release.ttl snapshot, not indicators.ttl. This matches
+    # The loader's taxonomy source list does not include indicators.ttl. This matches
     # deploy/INDICATOR_MIGRATION.md: production Fuseki releases are immutable and keep
     # their original (states-namespace) indicator identifiers; runtime adapters normalize them on read.
+    # Note: load_fuseki.py reassigns DEFAULT_TAXONOMY_SOURCES after its main() call, so the list
+    # differs between the imported module and a script run; neither list holds indicators.ttl.
     assert ROOT/'vocabularies/indicators.ttl' not in load_fuseki.DEFAULT_TAXONOMY_SOURCES
     sources=Graph().parse(ROOT/'vocabularies/sources.ttl')
     assert str(sources.value(U.IndicatorAxis,U.targetFile))=='vocabularies/indicators.ttl'
