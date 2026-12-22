@@ -139,7 +139,7 @@ class Release:
         require('loader' in before['services'], 'Separately pinned loader is required')
         require(before['services']['loader'].get('image') == p['loader_image'], 'Loader pin mismatch')
         # Compose records the path it is given, so the receipt is always addressed by its real path.
-        require(not os.path.islink(os.path.normpath(p['receipt_dir'])), 'Receipt directory must not be a link')
+        require(not os.path.islink(p['receipt_dir'].rstrip('/') or '/'), 'Receipt directory must not be a link')
         self.root = Path(p['receipt_dir']).resolve()
         require(not self.root.exists(), 'Receipt directory already exists; inspect before retry')
         self.link, self.previous = p.get('current_link'), None
@@ -316,7 +316,7 @@ class Release:
             if target is not None:
                 try:
                     receipt = json.loads((Path(target) / 'receipt.json').read_text())
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     receipt = {}
                 if not isinstance(receipt, dict):
                     receipt = {}

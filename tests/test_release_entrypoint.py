@@ -358,6 +358,13 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(r.ReleaseError):self.release()
         self.assert_no_activation();self.assertFalse((self.root/'real/missing').exists())
 
+    def test_receipt_directory_link_reached_through_dot_dot_is_rejected(self):
+        (self.root/'deep/sub').mkdir(parents=True);(self.root/'lnk').symlink_to(self.root/'deep/sub')
+        (self.root/'elsewhere').mkdir();(self.root/'deep/rlink').symlink_to(self.root/'elsewhere/missing')
+        self.p['receipt_dir']=str(self.root/'lnk')+'/../rlink'
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation();self.assertFalse((self.root/'elsewhere/missing').exists())
+
     def test_move_link_leaves_other_files_alone(self):
         link=self.root/'current';(self.root/'a').mkdir()
         with patch.object(r.os,'urandom',return_value=b'\0'*8):

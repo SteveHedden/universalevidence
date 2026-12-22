@@ -155,7 +155,9 @@ not read that field and reports where the link points. The receipt
 records the directory the link named before. The release is refused before any
 change if the path exists and is not a link, or if the link would sit inside
 `webroot`, `static_root` or `source_checkout`. A failed move does not undo the
-release.
+release. A run that dies between creating the new link and renaming it leaves a file named
+`<current_link>.new-<random>` beside the link; it is harmless, is not reported by
+`--status`, and can be removed by hand.
 
 One rule applies to every plan, with or without `current_link`: `receipt_dir`
 itself must not be a link, with or without a trailing slash. Its parent directories may be links; the entry point
