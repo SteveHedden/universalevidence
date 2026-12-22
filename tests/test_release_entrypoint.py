@@ -57,7 +57,7 @@ class ReleaseTests(unittest.TestCase):
         if args[0]=='git':
             return self.p['source_commit'] if 'rev-parse' in args else ''
         if args[:3]==['docker','image','inspect']:
-            return json.dumps([{'Id':self.p['new_image'],'Config':{'Labels':{'org.opencontainers.image.revision':self.p['source_commit'],'com.universalevidence.runtime-sha256':self.p['runtime_sha256']}}}])
+            return json.dumps([{'Id':args[3],'Config':{'Labels':{'org.opencontainers.image.revision':self.p['source_commit'],'com.universalevidence.runtime-sha256':self.p['runtime_sha256']}}}])
         if args[:2]==['docker','ps']:return 'api-id\ndb-id\n'
         if args[:2]==['docker','inspect']:
             return json.dumps([self.db if args[2]=='db-id' else self.api])
@@ -67,8 +67,10 @@ class ReleaseTests(unittest.TestCase):
             if args[6]=='config':return json.dumps(conf)
             self.assertEqual(args[6:],['up','-d','--no-deps','--no-build','api'])
             self.api['Image']=conf['services']['api']['image']
-            self.api['Config']['Labels']['com.docker.compose.project.config_files']=args[5]
-            self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(conf)
+            # Like Compose: a container whose settings are unchanged is left alone, path label included.
+            if self.api['Config']['Labels']['com.docker.compose.config-hash']!=self.config_hash(conf):
+                self.api['Config']['Labels']['com.docker.compose.project.config_files']=args[5]
+                self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(conf)
             self.api['State']['Health']['Status']='unhealthy' if self.fail_health and self.api['Image']==self.p['new_image'] else 'healthy'
             return ''
         raise AssertionError(args)
@@ -285,6 +287,27 @@ class ReleaseTests(unittest.TestCase):
     def test_status_without_link(self):
         self.release();out=r.Release(self.saved_plan(),self.fake_run).status()
         self.assertNotIn('link_matches_running',out);self.assertEqual(out['running_image'],self.p['new_image'])
+
+    def test_going_back_with_a_new_plan_as_documented(self):
+        # RELEASE_BUILD.md, "Switching a completed release back". The test double answers every image
+        # inspect with matching labels, so the label limit described there is not exercised here.
+        self.with_link();self.release()
+        first=self.root/'receipt';status=r.Release(self.saved_plan(),self.fake_run).status()
+        self.assertEqual(status['running_compose'],str(first/'compose.production.json'))
+        back=dict(self.saved_plan(),old_image=self.p['new_image'],new_image=self.p['old_image'],
+                  current_compose=status['running_compose'],candidate_compose=str(first/'compose.rollback.json'),
+                  receipt_dir=str(self.root/'receipt-back'),static_root=str(first/'before'))
+        for key in ('current_compose','candidate_compose'):back[key+'_sha256']=r.sha(back[key])
+        back['static']={'index.html':{'kind':'page','sha256':r.sha(first/'before/index.html'),'before_sha256':r.sha(self.root/'web/index.html')}}
+        self.assertEqual(r.Release(back,self.fake_run).execute(True)['status'],'deployed')
+        self.assertEqual(self.api['Image'],self.p['old_image'])
+        self.assertEqual((self.root/'web/index.html').read_bytes(),b'old page')
+        self.assertEqual((self.root/'web/assets/new.js').read_bytes(),b'new asset')  # Assets are retained.
+        self.assertEqual(Path(r.read_link(self.p['current_link'])),self.root/'receipt-back')
+        receipt=json.loads((self.root/'receipt-back/receipt.json').read_text())
+        self.assertEqual(receipt['previous_release'],str(first))
+        out=r.Release(back,self.fake_run).status()
+        self.assertTrue(out['link_matches_running']);self.assertTrue(out['link_release_files_live'])
 
     def test_receipt_exists_before_the_link_moves(self):
         self.with_link();seen=[]
