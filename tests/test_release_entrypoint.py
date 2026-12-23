@@ -102,7 +102,7 @@ class ReleaseTests(unittest.TestCase):
         self.assert_no_activation()
 
     def with_dependencies(self):
-        # Production's shape: the API declares depends_on and was started with --no-deps.
+        # The API declares depends_on and was started with --no-deps.
         self.conf['services']['api']['depends_on']={'fuseki':{'condition':'service_healthy','required':True}}
         self.save_config('current_compose', self.conf)
         candidate=deepcopy(self.conf);candidate['services']['api']['image']=self.p['new_image']
