@@ -158,12 +158,14 @@ def test_healthy_results_survive_stalled_source_and_cleanup_holds_permit(monkeyp
         try:
             started = time.monotonic()
             response = await get(app)
-            assert time.monotonic() - started < .18
+            # The stalled source never returns, so any limit proves the response did not wait for it.
+            # A limit close to the deadline failed about once in 25 runs on a busy machine.
+            assert time.monotonic() - started < 1
             data = response.json()
             assert {row['study_id'] for row in data['results']} == {'aea','ctgov','who-ictrp'}
             assert data['meta']['execution_status'] == 'partial'
             assert data['meta']['timed_out_sources'] == ['isrctn']
-            await asyncio.wait_for(cancelled.wait(), .1)
+            await asyncio.wait_for(cancelled.wait(), 1)
             assert semaphore._value == 0
             assert cache.stats()['entries'] == 0
         finally:
