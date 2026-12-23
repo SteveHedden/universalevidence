@@ -44,9 +44,12 @@ class ReleaseTests(unittest.TestCase):
         self.db={'Id':'db-id','Image':'db:pinned','State':{'StartedAt':'unchanged','Status':'running'}}
         self.fail_health = False
 
-    def config_hash(self, conf):
+    def config_hash(self, conf, no_deps=False):
         # Like Compose: the hash follows the service's settings, image included, and ignores the file's path.
-        return r.hashlib.sha256(json.dumps(conf['services']['api'],sort_keys=True).encode()).hexdigest()
+        # Like Compose 2.27: a container started with --no-deps is stamped without depends_on.
+        api=dict(conf['services']['api'])
+        if no_deps:api.pop('depends_on',None)
+        return r.hashlib.sha256(json.dumps(api,sort_keys=True).encode()).hexdigest()
 
     def save_config(self, key, value):
         path=Path(self.p[key]);path.write_text(json.dumps(value));path.chmod(0o600)
@@ -68,9 +71,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(args[6:],['up','-d','--no-deps','--no-build','api'])
             self.api['Image']=conf['services']['api']['image']
             # Like Compose: a container whose settings are unchanged is left alone, path label included.
-            if self.api['Config']['Labels']['com.docker.compose.config-hash']!=self.config_hash(conf):
+            if self.api['Config']['Labels']['com.docker.compose.config-hash']!=self.config_hash(conf,no_deps=True):
                 self.api['Config']['Labels']['com.docker.compose.project.config_files']=args[5]
-                self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(conf)
+                self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(conf,no_deps=True)
             self.api['State']['Health']['Status']='unhealthy' if self.fail_health and self.api['Image']==self.p['new_image'] else 'healthy'
             return ''
         raise AssertionError(args)
@@ -95,6 +98,26 @@ class ReleaseTests(unittest.TestCase):
 
     def test_wrong_baseline(self):
         self.api['Image']='different'
+        with self.assertRaises(r.ReleaseError):self.release()
+        self.assert_no_activation()
+
+    def with_dependencies(self):
+        # Production's shape: the API declares depends_on and was started with --no-deps.
+        self.conf['services']['api']['depends_on']={'fuseki':{'condition':'service_healthy','required':True}}
+        self.save_config('current_compose', self.conf)
+        candidate=deepcopy(self.conf);candidate['services']['api']['image']=self.p['new_image']
+        self.save_config('candidate_compose', candidate)
+        self.api['Config']['Labels']['com.docker.compose.config-hash']=self.config_hash(self.conf,no_deps=True)
+
+    def test_api_with_dependencies_started_without_them_is_the_baseline(self):
+        self.with_dependencies()
+        self.assertNotEqual(self.config_hash(self.conf),self.config_hash(self.conf,no_deps=True))
+        self.assertEqual(self.release()['status'],'deployed')
+        self.assertEqual(self.api['Image'],self.p['new_image'])
+
+    def test_drift_is_still_refused_when_the_api_has_dependencies(self):
+        self.with_dependencies()
+        self.api['Config']['Labels']['com.docker.compose.config-hash']='other'
         with self.assertRaises(r.ReleaseError):self.release()
         self.assert_no_activation()
 

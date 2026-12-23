@@ -110,6 +110,25 @@ class Release:
     def config(self, path):
         return json.loads(self.compose(path, 'config', '--format', 'json'))
 
+    def api_hashes(self, path):
+        """Hashes Compose may have stamped on an API container started from this file.
+
+        `up --no-deps` leaves the service's depends_on out of the stamped hash (seen on
+        Compose 2.27), while `config --hash` includes it, so both forms are accepted.
+        """
+        found = self.compose(path, 'config', '--hash', 'api').strip().split()
+        require(len(found) == 2 and found[0] == 'api', 'Compose did not report an API config hash')
+        hashes = {found[1]}
+        conf = self.config(path)
+        if conf.get('services', {}).get('api', {}).pop('depends_on', None):
+            with tempfile.TemporaryDirectory() as tmp:
+                bare = Path(tmp) / 'compose.json'
+                atomic_bytes(json.dumps(conf).encode(), bare, 0o600)
+                found = self.compose(bare, 'config', '--hash', 'api').strip().split()
+            require(len(found) == 2 and found[0] == 'api', 'Compose did not report an API config hash')
+            hashes.add(found[1])
+        return hashes
+
     def inspect(self, name):
         return json.loads(self.run(['docker', 'inspect', name]))[0]
 
@@ -155,9 +174,8 @@ class Release:
         require(labels['com.docker.compose.project'] == p['project'], 'Wrong Compose project')
         require(labels['com.docker.compose.project.config_files'] == str(Path(p['current_compose']).resolve()), 'Current Compose path differs from running API')
         require(api['Image'] == p['old_image'], 'Running API baseline mismatch')
-        config_hash = self.compose(p['current_compose'], 'config', '--hash', 'api').strip().split()
-        require(len(config_hash) == 2 and config_hash[0] == 'api' and
-                config_hash[1] == labels.get('com.docker.compose.config-hash'), 'Running API differs from effective baseline Compose')
+        require(labels.get('com.docker.compose.config-hash') in self.api_hashes(p['current_compose']),
+                'Running API differs from effective baseline Compose')
         require(api['State'].get('Health', {}).get('Status') == 'healthy', 'Baseline API unhealthy')
         image = json.loads(self.run(['docker', 'image', 'inspect', p['new_image']]))[0]
         require(image['Id'] == p['new_image'], 'Candidate image missing')
@@ -288,10 +306,9 @@ class Release:
         def matches(path):
             # The config hash ignores the file's path; the path label goes stale on a path-only change.
             try:
-                found = self.compose(path, 'config', '--hash', 'api').split()
-            except (ReleaseError, OSError):
+                return labels.get('com.docker.compose.config-hash') in self.api_hashes(path)
+            except (ReleaseError, OSError, ValueError):
                 return None
-            return len(found) == 2 and found[1] == labels.get('com.docker.compose.config-hash')
 
         def pages_live(target):
             # Whether every file that release published still has the released bytes.
