@@ -26,5 +26,7 @@ check-data: $(STAMP)
 	UE_TEST_DATA=1 $(PY) -m pytest -p no:cacheprovider -q
 
 # Typecheck plus unit tests; `npm run build` is excluded (slow, rewrites generated files).
-test-site:
-	cd site && npm ci --no-audit --no-fund --prefer-offline && npx tsc --noEmit && npm run test:run
+# One site test runs a Python fixture, so the pinned environment goes first on the path.
+test-site: $(STAMP)
+	cd site && npm ci --no-audit --no-fund --prefer-offline && npx tsc --noEmit && \
+		PATH="$(CURDIR)/$(VENV)/bin:$$PATH" npm run test:run
