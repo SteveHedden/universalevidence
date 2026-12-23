@@ -254,31 +254,34 @@ async def run_sparql(query: str, endpoint: str | None = None, timeout: int = 30)
 
 
 def normalize_rows(rows: list[dict[str, str]]) -> list[dict]:
-    """Aggregate SPARQL rows into stable autocomplete records."""
+    """Aggregate SPARQL rows into autocomplete records that do not depend on row order."""
     records: dict[str, dict] = {}
+    labels: dict[str, set[str]] = {}
     for row in rows:
         uri = row.get("uri")
         if not uri:
             continue
 
-        record = records.setdefault(
-            uri,
-            {
-                "uri": uri,
-                "label": row.get("label") or uri.rsplit("/", 1)[-1].rsplit("#", 1)[-1],
-                "broader": [],
-                "altLabels": [],
-            },
-        )
-        if row.get("label") and not record.get("label"):
-            record["label"] = row["label"]
-        if row.get("definition") and not record.get("definition"):
+        record = records.setdefault(uri, {"uri": uri, "label": "", "broader": [], "altLabels": []})
+        if row.get("label"):
+            labels.setdefault(uri, set()).add(row["label"])
+        if row.get("definition") and (
+            not record.get("definition") or row["definition"] < record["definition"]
+        ):
             record["definition"] = row["definition"]
         if row.get("broader") and row["broader"] not in record["broader"]:
             record["broader"].append(row["broader"])
         if row.get("altLabel") and row["altLabel"] not in record["altLabels"]:
             record["altLabels"].append(row["altLabel"])
 
+    for uri, record in records.items():
+        # A concept can come back with several labels, parents and alternative labels;
+        # the store returns them in no fixed order, so settle the order here.
+        record["label"] = min(labels.get(uri, ())) if labels.get(uri) else (
+            uri.rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+        )
+        record["broader"].sort()
+        record["altLabels"].sort(key=lambda value: (value.casefold(), value))
     return list(records.values())
 
 
