@@ -18,8 +18,8 @@ def test_safe_url_returns_http_and_https_addresses_unchanged(value):
 
 @pytest.mark.parametrize("value", [
     "ftp://example.invalid/file",
-    "javascript://example.invalid/%0Aalert(1)",
-    "file:///etc/hosts",
+    "javascript://example.invalid/page",
+    "file:///tmp/example.txt",
     "HTTP-not://example.invalid",
     "//example.invalid/page",
     "example.invalid/page",

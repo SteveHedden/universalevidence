@@ -25,7 +25,7 @@ def test_inside_resolves_relative_and_rejects_escape(tmp_path):
     with pytest.raises(ValueError):
         tx.inside(tmp_path, "../outside.txt")
     with pytest.raises(ValueError):
-        tx.inside(tmp_path, "/etc/hosts")
+        tx.inside(tmp_path, "/elsewhere/file.txt")
 
 
 def test_reference_has_relative_path_and_hash(tmp_path):
