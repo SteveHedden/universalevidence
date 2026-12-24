@@ -461,3 +461,25 @@ def test_execute_without_a_fetcher_uses_the_live_fetch_and_a_new_quota(book, mon
     result = asyncio.run(searcher.execute(kit.STATE, "", ""))
     assert result["status"] == "empty"
     assert calls == [(book.query(book.rules["state", kit.STATE]), quota)] and searcher.quota is quota
+
+
+def test_execute_keeps_the_rdf_when_the_response_is_exactly_at_the_limit(book, monkeypatch):
+    sizes = []
+    real_dumps = json.dumps
+
+    def counting_dumps(value, *args, **kwargs):
+        text = real_dumps(value, *args, **kwargs)
+        if isinstance(value, dict) and "rdf" in value:
+            sizes.append(len(text.encode()))
+        return text
+
+    monkeypatch.setattr(search.json, "dumps", counting_dumps)
+    run(book, Recorder(kit.page([kit.activity_doc()])))
+    size = sizes[-1]
+    monkeypatch.setattr(search, "MAX_RESPONSE_BYTES", size)
+    at_limit = run(book, Recorder(kit.page([kit.activity_doc()])))
+    monkeypatch.setattr(search, "MAX_RESPONSE_BYTES", sizes[-1] - 1)
+    over_limit = run(book, Recorder(kit.page([kit.activity_doc()])))
+    assert sizes[-2] == size
+    assert (at_limit["errors"], at_limit["rdf"] != "") == ([], True)
+    assert (over_limit["errors"], over_limit["rdf"]) == (["response-size-limit"], "")

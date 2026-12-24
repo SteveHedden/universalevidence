@@ -248,3 +248,10 @@ def test_comparison_uncertainty_keeps_only_reported_interval_and_p_value():
     assert run(study)["rows"][2]["uncertainty"] == {
         "ciPctValue": "95", "ciNumSides": "TWO_SIDED", "ciLowerLimit": "0.1", "ciUpperLimit": "0.3",
         "pValue": "0.03", "dispersionType": None}
+
+
+def test_source_details_keep_the_outcome_without_its_classes_and_analyses():
+    kept = run(make_study())["rows"][0]["source_details"][0]["outcome"]
+    assert sorted(kept) == ["groups", "paramType", "populationDescription", "reportingStatus", "timeFrame",
+                            "title", "unitOfMeasure"]
+    assert kept["title"] == "Height-for-age z-score"
