@@ -1,5 +1,5 @@
 // Direct tests for small functions that take values and return values.
-// No other test named them; they were reached only through whole components.
+// No other site test names them.
 import {describe,expect,test} from 'vitest';
 import {buildQueryPath} from '../api/client';
 import type {StudyResult} from '../api/client';
