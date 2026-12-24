@@ -188,7 +188,7 @@
           ]
         }
       ],
-      "indicator_uri": "https://universalevidence.com/vocab/states/SDG221UnderFiveStuntingPrevalence"
+      "indicator_uri": "https://universalevidence.com/vocab/indicators/SDG221UnderFiveStuntingPrevalence"
     },
     {
       "id": "https://example.org/studies/S/findings/2",
@@ -239,7 +239,7 @@
           ]
         }
       ],
-      "indicator_uri": "https://universalevidence.com/vocab/states/SDG221UnderFiveStuntingPrevalence"
+      "indicator_uri": "https://universalevidence.com/vocab/indicators/SDG221UnderFiveStuntingPrevalence"
     },
     {
       "id": "https://example.org/studies/S/findings/3",
@@ -290,7 +290,7 @@
           ]
         }
       ],
-      "indicator_uri": "https://universalevidence.com/vocab/states/SDG221UnderFiveStuntingPrevalence"
+      "indicator_uri": "https://universalevidence.com/vocab/indicators/SDG221UnderFiveStuntingPrevalence"
     }
   ]
 }

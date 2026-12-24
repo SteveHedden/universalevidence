@@ -14,7 +14,8 @@ def test_rdf_roundtrip_keeps_native_indicator_links_and_private_workflow(tmp_pat
         e.apply_batch(store,batch);store.workflow['secret_claim']='private-worker-token'
     graph=Graph().parse(path)
     f=batch['findings'][0]
-    assert (URIRef(f['id']),e.UE.findingIndicator,URIRef(f['indicator_uri'])) in graph
+    assert (URIRef(f['id']),e.UE.ofIndicator,URIRef(f['indicator_uri'])) in graph
+    assert not list(graph.subject_objects(e.UE.findingIndicator))  # deprecated predicate is read, never written
     assert 'private-worker-token' not in path.read_text()
     with e.reader(path,budget=None) as store:
         assert store.data['findings'][f['id']]==f

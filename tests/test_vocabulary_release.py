@@ -12,12 +12,15 @@ from api.main import app
 ROOT = Path(__file__).resolve().parents[1]
 U = Namespace('https://universalevidence.com/ontology/')
 S = Namespace('https://universalevidence.com/vocab/states/')
+I = Namespace('https://universalevidence.com/vocab/indicators/')
 
 
 @pytest.fixture(scope='module')
 def core():
     graph = Graph()
-    for name in ('states', 'subjects', 'interventions'):
+    # Indicators live in their own file and namespace since the November 2026 migration; State
+    # ue:measuredBy links point into it, so it is part of the core release graph.
+    for name in ('states', 'indicators', 'subjects', 'interventions'):
         graph.parse(ROOT / 'vocabularies' / f'{name}.ttl')
     return graph
 
@@ -46,8 +49,8 @@ def test_removed_uris_redirect_to_defined_replacements(core):
 
 
 def test_state_metric_and_procedure_distinctions(core):
-    assert (S.Wasting, U.measuredBy, S.SDG222UnderFiveMalnutritionPrevalence) in core
-    assert (S.SDG222UnderFiveMalnutritionPrevalence, U.measures, S.Wasting) in core
+    assert (S.Wasting, U.measuredBy, I.SDG222UnderFiveMalnutritionPrevalence) in core
+    assert (I.SDG222UnderFiveMalnutritionPrevalence, U.measures, S.Wasting) in core
     for s in (S.Employment, S.LaborForceParticipation):
         assert (s, SKOS.exactMatch, URIRef('https://metadata.un.org/sdg/8.5.2')) not in core
     assert 'Psychiatric Rehabilitation' not in map(str, core.objects(S.MentalHealth, SKOS.altLabel))
