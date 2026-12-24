@@ -1,7 +1,7 @@
 """Direct tests for small helpers in the three largest modules.
 
 Each function here takes values and returns values: no database, no network,
-no files. They were only ever exercised through whole-request tests, so a
+no files. Most were exercised only through whole-request tests, so a
 change to one of them could pass unnoticed. These tests state what each one
 does today, so the helpers can later be moved into smaller modules with a
 check that nothing changed.
