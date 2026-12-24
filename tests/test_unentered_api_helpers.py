@@ -22,7 +22,6 @@ import api.routes.graph_v2 as graph_v2
 import api.routes.query as query_routes
 import api.routes.taxonomy as taxonomy
 
-
 # ---------------------------------------------------------------- graph.py
 
 
@@ -134,6 +133,9 @@ def test_infer_study_design_prefers_explicit_design_then_source_default():
     assert graph.infer_study_design({"study_design": "quasi experiment with matching"}) == "quasi_experimental"
     assert graph.infer_study_design({"study_design": "Observational study"}) == "observational"
     assert graph.infer_study_design({"study_design": "systematic literature scan"}) == "systematic_review"
+
+
+def test_infer_study_design_falls_back_to_the_source_default():
     assert graph.infer_study_design({"study_design": "observational", "source": "AEA"}) == "observational"
     assert graph.infer_study_design({"source": " AEA RCT Registry "}) == "rct"
     assert graph.infer_study_design({"source": "ClinicalTrials.gov"}) == "unknown"
