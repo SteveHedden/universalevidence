@@ -37,6 +37,12 @@ from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
 
 _CREDENTIAL_NAME = re.compile(r"key|token|secret|password|signature|auth", re.IGNORECASE)
+# A paging token says which page is wanted, so it must stay part of the address.
+_PAGING_NAME = re.compile(r"page|cursor|continuation", re.IGNORECASE)
+
+
+def _is_credential(name: str) -> bool:
+    return bool(_CREDENTIAL_NAME.search(name)) and not _PAGING_NAME.search(name)
 
 
 class ReplayMiss(RuntimeError):
@@ -55,7 +61,7 @@ def request_key(method: str, url: str, body=None) -> dict:
     """The part of a request that decides which stored response answers it."""
     parts = urlsplit(str(url))
     query = sorted(
-        (name, "" if _CREDENTIAL_NAME.search(name) else value)
+        (name, "" if _is_credential(name) else value)
         for name, value in parse_qsl(parts.query, keep_blank_values=True)
     )
     address = urlunsplit((parts.scheme, parts.netloc.lower(), parts.path, urlencode(query), ""))

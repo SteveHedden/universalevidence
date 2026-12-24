@@ -94,6 +94,18 @@ def test_credential_like_parameters_are_left_out_of_the_stored_address(tmp_path)
     assert "VALUE" not in path.read_text()
 
 
+def test_a_paging_token_stays_part_of_the_address(monkeypatch, tmp_path):
+    first = replay_layer.request_key("GET", REGISTRY + "?q=x&pageToken=one", None)
+    second = replay_layer.request_key("GET", REGISTRY + "?q=x&pageToken=two", None)
+    assert first != second and "one" in first["url"]
+    _store(tmp_path, "GET", REGISTRY + "?q=x&pageToken=one", None, {"page": 1})
+    with replay_layer.replaying(monkeypatch, tmp_path) as layer:
+        assert asyncio.run(_get(REGISTRY + "?q=x&pageToken=one")).json() == {"page": 1}
+        with pytest.raises(replay_layer.ReplayMiss):
+            asyncio.run(_get(REGISTRY + "?q=x&pageToken=two"))
+        layer.missed.clear()
+
+
 def test_bytes_that_are_not_text_survive_storage(monkeypatch, tmp_path):
     raw = bytes(range(256))
     replay_layer.write_response(tmp_path, "GET", REGISTRY, None, 200, "application/octet-stream", raw)
