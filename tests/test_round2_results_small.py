@@ -111,7 +111,7 @@ def test_fallback_ids_malformed_capture_is_empty(tmp_path, monkeypatch):
 
 
 def test_fallback_ids_reference_without_path_raises_keyerror(tmp_path, monkeypatch):
-    # Pinned oddity: a reference lacking "path" escapes the fail-closed handler.
+    # As written today: a reference with no "path" raises KeyError.
     config = evidence_setup(tmp_path, monkeypatch, [])
     del config["api_fallback_evidence"]["path"]
     with pytest.raises(KeyError):

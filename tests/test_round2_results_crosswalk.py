@@ -257,7 +257,7 @@ def test_execute_local_standard_error_valid_and_invalid():
     se_policy(cw)
     (ok,) = xw.execute(cw, {}, lg)
     assert ok["uncertainty_assessment"] == "Reported standard error; interval and significance not inferred"
-    # Pinned oddity: a valid standard error still carries the rule text as its reason.
+    # As written today: a valid standard error carries the rule text as its reason.
     assert ok["numerical_validation"]["dispersion"] == {
         "status": "valid", "reason": "Reported standard error must be finite and nonnegative"}
     assert ok["numerically_usable"] is True
@@ -346,7 +346,7 @@ def test_one_resolves_through_templates_and_rejects_ambiguous_templates():
 
 
 def test_rule_fields_do_not_follow_templates():
-    # Pinned oddity: interpretation fields are read directly, so a template adds nothing.
+    # As written today: interpretation fields are read directly, so a template adds nothing.
     lg = local_graph()
     cw = local_crosswalk(lg)
     for key in INTERP:
