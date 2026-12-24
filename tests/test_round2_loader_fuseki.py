@@ -25,6 +25,12 @@ R2_ENV = {
 }
 
 
+@pytest.fixture(autouse=True)
+def no_live_removals_check(monkeypatch):
+    """Where main() also asks the database what a load would remove, skip that step."""
+    monkeypatch.setattr(lf, "check_taxonomy_removals", lambda *a, **kw: None, raising=False)
+
+
 class Resp:
     def __init__(self, payload=None, error=None):
         self._payload = payload
