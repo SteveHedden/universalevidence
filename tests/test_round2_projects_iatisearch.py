@@ -483,3 +483,14 @@ def test_execute_keeps_the_rdf_when_the_response_is_exactly_at_the_limit(book, m
     assert sizes[-2] == size
     assert (at_limit["errors"], at_limit["rdf"] != "") == ([], True)
     assert (over_limit["errors"], over_limit["rdf"]) == (["response-size-limit"], "")
+
+
+def test_projects_rdf_treats_a_placeholder_reference_as_unidentified():
+    placeholder = {"names": ["Some Partner"], "ref": "unknown", "organization": None, "role": "funding",
+                   "identity_status": "unresolved"}
+    project = project_for_rdf(participants=[placeholder], reporting_organizations=[])
+    graph = Graph().parse(data=search.projects_rdf([project], "v1"), format="turtle")
+    (assoc,) = graph.subjects(RDF.type, PROV.Association)
+    assert graph.value(assoc, PROV.agent) is None
+    assert list(graph.subjects(RDF.type, PROV.Organization)) == []
+    assert list(graph.subjects(DCTERMS.identifier, Literal("unknown"))) == []

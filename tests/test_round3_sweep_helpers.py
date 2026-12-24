@@ -395,3 +395,21 @@ def test_healthy_false_on_request_error_or_bad_json(monkeypatch):
     assert local.healthy() is False
     _patch_get(monkeypatch, _FakeResponse(True, raises=ValueError("bad body")))
     assert local.healthy() is False
+
+
+def test_percentile_at_or_above_the_whole_list_is_the_largest_value():
+    assert live.percentile([3.0, 1.0, 2.0], 1.0) == 3.0
+    assert live.percentile([3.0, 1.0, 2.0], 2.0) == 3.0
+
+
+def test_docker_calls_read_text_output_and_never_raise_on_a_failed_exit(monkeypatch):
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(stdout="0\n", stderr="")
+
+    monkeypatch.setattr(local.subprocess, "run", run)
+    local.docker_snapshot()
+    local.restarts()
+    assert seen == [{"check": False, "capture_output": True, "text": True}] * 2
