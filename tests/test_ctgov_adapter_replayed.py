@@ -20,6 +20,7 @@ import scripts.query_v2 as engine
 
 # The engine puts scripts/ on the import path and imports these by bare name.
 identity = importlib.import_module("live_result_identity")
+rules = importlib.import_module("live_result_rules")
 v1 = engine.v1
 
 STATE = "https://universalevidence.com/vocab/states/MadeUpState"
@@ -74,6 +75,8 @@ def offline_lookups(monkeypatch):
     """Replace every lookup that would read an untracked file or the database."""
     looked_up: dict[str, list] = {"mesh": [], "labels": []}
     monkeypatch.setattr(identity, "reviewed_interventions", lambda: {})
+    # The rules module keeps its own reference to the same lookup.
+    monkeypatch.setattr(rules, "reviewed_interventions", lambda: {})
     monkeypatch.setattr(v1, "_source_endpoint", lambda source, fallback: fallback)
     monkeypatch.setattr(v1, "_load_ctgov_intervention_concept_map", lambda: {})
 
