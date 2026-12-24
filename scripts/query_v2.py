@@ -40,6 +40,11 @@ else:
 
 
 try:
+    from sparql_terms import is_request_iri
+except ModuleNotFoundError:
+    from scripts.sparql_terms import is_request_iri
+
+try:
     from query_runtime import REQUEST_DEADLINE, bounded, observe, stage, timed_thread
 except ModuleNotFoundError:
     from scripts.query_runtime import REQUEST_DEADLINE, bounded, observe, stage, timed_thread
@@ -360,6 +365,9 @@ def canonical_query(
         raise ValueError(f"invalid Boolean logic for: {', '.join(invalid)}")
     if not any(normalized_values.values()):
         raise ValueError("at least one query axis is required")
+    for axis, axis_values in normalized_values.items():
+        if not all(is_request_iri(value) for value in axis_values):
+            raise ValueError(f"{axis} values must be absolute IRIs")
     return CanonicalQuery(values=normalized_values, logic=normalized_logic)
 
 

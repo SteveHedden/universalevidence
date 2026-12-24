@@ -195,6 +195,7 @@ from source_registry import (  # noqa: E402
     load_source_configs,
 )
 from ctgov_location_context import canonical_location_key, study_locations  # noqa: E402
+from sparql_terms import sparql_iri, sparql_string  # noqa: E402,F401
 
 VOCABULARIES_DIR = REPO_ROOT / "vocabularies"
 REGIONS_PATH = VOCABULARIES_DIR / "regions.ttl"
@@ -461,18 +462,6 @@ def get_fuseki_graph_store_url() -> str:
 def graph_store_url(graph_uri: str) -> str:
     """Return a Graph Store URL for a specific named graph."""
     return f"{get_fuseki_graph_store_url()}?{urlencode({'graph': graph_uri})}"
-
-
-def sparql_string(value: str) -> str:
-    """Return a SPARQL-safe string literal."""
-    return json.dumps(value)
-
-
-def sparql_iri(value: str) -> str:
-    """Return a SPARQL IRI token."""
-    if not (value.startswith("http://") or value.startswith("https://")):
-        raise ValueError(f"Expected absolute IRI, got: {value}")
-    return f"<{value}>"
 
 
 def sparql_select(query: str, endpoint: Optional[str] = None) -> list[dict[str, str]]:
@@ -766,7 +755,7 @@ PREFIX ue:   <{UE}>
 PREFIX skos: <{SKOS}>
 SELECT ?name WHERE {{
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
-    ?country ue:iso3166Alpha2 "{iso}" ;
+    ?country ue:iso3166Alpha2 {sparql_string(iso)} ;
              skos:prefLabel ?name .
   }}
 }} LIMIT 1
@@ -870,7 +859,7 @@ def lookup_intervention_concepts_by_label(texts: list[str]) -> dict[str, tuple[s
     """
     if not texts:
         return {}
-    values_block = " ".join(f'"{t.replace(chr(34), chr(92)+chr(34))}"' for t in texts)
+    values_block = " ".join(sparql_string(t) for t in texts)
     query = f"""
 PREFIX rdfs: <{RDFS}>
 PREFIX skos: <{SKOS}>
@@ -1463,13 +1452,13 @@ def build_who_ictrp_crosswalk_query(axes: dict[str, str]) -> Optional[str]:
         if axis == "state":
             stamp_lines.append(
                 f"    ?study (<{_AXIS_MATCH_PRED['condition']}>|"
-                f"<{_AXIS_MATCH_PRED['outcome']}>) <{axes[axis]}> ."
+                f"<{_AXIS_MATCH_PRED['outcome']}>) {sparql_iri(axes[axis])} ."
             )
         else:
             if axis not in _AXIS_MATCH_PRED:
                 continue
             match_pred = _AXIS_MATCH_PRED[axis]
-            stamp_lines.append(f"    ?study <{match_pred}> <{axes[axis]}> .")
+            stamp_lines.append(f"    ?study <{match_pred}> {sparql_iri(axes[axis])} .")
 
     region_line = ""
     matched_country_name: Optional[str] = None
@@ -1506,7 +1495,7 @@ def build_who_ictrp_crosswalk_query(axes: dict[str, str]) -> Optional[str]:
 """
 
     country_clause = (
-        f'    BIND("{matched_country_name}" AS ?country)'
+        f'    BIND({sparql_string(matched_country_name)} AS ?country)'
         if matched_country_name
         else "    OPTIONAL { ?study ictrp:country ?country . }"
     )
@@ -1551,7 +1540,7 @@ def _aea_axis_clause(axis: str, axis_uri: str) -> str:
     if axis not in _AXIS_MATCH_PRED:
         raise ValueError(f"Unsupported AEA crosswalk axis: {axis}")
     match_pred = _AXIS_MATCH_PRED[axis]
-    return f"    ?study <{match_pred}> <{axis_uri}> ."
+    return f"    ?study <{match_pred}> {sparql_iri(axis_uri)} ."
 
 
 def build_aea_crosswalk_sparql_query(axes: dict[str, str]) -> Optional[str]:
@@ -1569,7 +1558,7 @@ def build_aea_crosswalk_sparql_query(axes: dict[str, str]) -> Optional[str]:
     axis_clauses = "\n".join(
         (
             f"    ?study (<{_AXIS_MATCH_PRED['condition']}>|"
-            f"<{_AXIS_MATCH_PRED['outcome']}>) <{axes[axis]}> ."
+            f"<{_AXIS_MATCH_PRED['outcome']}>) {sparql_iri(axes[axis])} ."
             if axis == "state"
             else _aea_axis_clause(axis, axes[axis])
         )
@@ -1578,7 +1567,7 @@ def build_aea_crosswalk_sparql_query(axes: dict[str, str]) -> Optional[str]:
     location_clause = ""
     if axes.get("region"):
         region_field = _first_source_field("aea", "region", "region_literal")
-        region_uris = " ".join(f"<{c['country']}>" for c in resolve_region_countries(axes["region"]))
+        region_uris = " ".join(sparql_iri(c["country"]) for c in resolve_region_countries(axes["region"]))
         location_clause = f"""
     ?study {_sparql_predicate(region_field)} ?region_raw .
   }}
@@ -1592,7 +1581,7 @@ def build_aea_crosswalk_sparql_query(axes: dict[str, str]) -> Optional[str]:
     intervention_label_clause = ""
     if axes.get("intervention"):
         intervention_label_clause = f"""
-  BIND(<{axes['intervention']}> AS ?interventionUri)
+  BIND({sparql_iri(axes['intervention'])} AS ?interventionUri)
   OPTIONAL {{
     GRAPH <{TAXONOMY_GRAPH_URI}> {{
       ?interventionUri rdfs:label|skos:prefLabel ?interventionLabel .

@@ -25,6 +25,7 @@ from query_interventions import (  # noqa: E402
     await_query_or_disconnect,
 )
 from query_v2 import AXES, canonical_query, execute_query_v2, RESPONSE_TIMEOUT_SECONDS, ExecutionProgress  # noqa: E402
+from sparql_terms import CONCEPT_AXIS_PREFIXES, VOCAB_PREFIX, concept_iri  # noqa: E402
 from api.query_v2_cache import query_v2_cache  # noqa: E402
 
 
@@ -36,14 +37,7 @@ router = APIRouter()
 def encode_response(payload: dict) -> bytes:
     return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
-VOCAB_PREFIX = "https://universalevidence.com/vocab/"
-AXIS_PREFIXES: dict[str, tuple[str, ...]] = {
-    "state": (VOCAB_PREFIX,),
-    "condition": (VOCAB_PREFIX,),
-    "intervention": (f"{VOCAB_PREFIX}interventions/",),
-    "outcome": (VOCAB_PREFIX,),
-    "region": (f"{VOCAB_PREFIX}regions/", "https://sws.geonames.org/"),
-}
+AXIS_PREFIXES: dict[str, tuple[str, ...]] = CONCEPT_AXIS_PREFIXES
 
 
 def _validated_values(axis: str, values: list[str]) -> list[str]:
@@ -52,11 +46,10 @@ def _validated_values(axis: str, values: list[str]) -> list[str]:
         value = raw.strip()
         if not value:
             raise HTTPException(status_code=422, detail=f"{axis} values cannot be blank")
-        if not value.startswith("https://") or not value.startswith(AXIS_PREFIXES[axis]):
-            raise HTTPException(
-                status_code=422,
-                detail=f"{axis} must be a canonical HTTPS taxonomy URI",
-            )
+        try:
+            concept_iri(axis, value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         cleaned.append(canonical_vocabulary_uri(value))
     return cleaned
 

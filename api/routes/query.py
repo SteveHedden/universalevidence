@@ -29,6 +29,7 @@ from api.graph_v2_cache import graph_v2_cache
 from api.query_cache import query_result_cache
 
 from isrctn_metadata import copy_metadata
+from sparql_terms import concept_iri, is_request_iri
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,11 @@ def _validate_axis_uri(axis: str, value: str) -> str:
             status_code=400,
             detail=f"{axis} must be a full URI under one of: {', '.join(prefixes)}",
         )
+    if not is_request_iri(value):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{axis} contains a character that is not allowed",
+        )
     return canonical_vocabulary_uri(value)
 
 
@@ -171,6 +177,16 @@ def build_axes_dict(
             axes[axis] = _resolve_slug(axis, value)
 
     if country_text:
+        # A country given as an IRI becomes the region value, so it is held to
+        # the same rule as a region. Names and codes are mapped later.
+        if _looks_like_uri(country_text):
+            try:
+                concept_iri("region", country_text)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="country must be a name, a code or a canonical region URI",
+                ) from exc
         axes["country"] = country_text
 
     if not axes:

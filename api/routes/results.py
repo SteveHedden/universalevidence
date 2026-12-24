@@ -94,6 +94,10 @@ async def results(state:str=Query(max_length=300), intervention:str=Query(max_le
         if not values.get('intervention'): values['intervention']=[intervention]
         from query_v2 import canonical_query,execute_query_v2,AXES
         if set(values)-set(AXES) or set(logic)-set(AXES): raise ValueError()
+        from sparql_terms import concept_iri
+        for axis,items in values.items():
+            for item in items:
+                if item.strip(): concept_iri(axis,item.strip())
         canonical=canonical_query(values,logic)
     except (ValueError,TypeError,AttributeError): raise HTTPException(422,'Invalid result query context')
     from api.query_v2_cache import query_v2_cache
