@@ -144,8 +144,9 @@ function coverageNotice(meta: QueryV2Meta | null): string | null {
   const unsupported = entries
     .filter(([, source]) => source.reason === "unsupported_admin_level")
     .map(([source]) => SOURCE_NAMES[source] ?? source);
+  const unknownRegion = entries.some(([, source]) => source.reason === "unknown_region");
   const unavailable = entries
-    .filter(([, source]) => source.status === "unavailable" || source.status === "error")
+    .filter(([, source]) => source.reason !== "unknown_region" && (source.status === "unavailable" || source.status === "error"))
     .map(([source]) => SOURCE_NAMES[source] ?? source);
   const messages: string[] = [];
   const stateEnrichment = entries.filter(([, source])=>source.reason==='state_enrichment_unavailable').map(([source])=>SOURCE_NAMES[source]??source);
@@ -162,6 +163,9 @@ function coverageNotice(meta: QueryV2Meta | null): string | null {
   }
   if (unsupported.length > 0) {
     messages.push(`${unsupported.join(", ")} cannot verify this administrative level and were excluded.`);
+  }
+  if (unknownRegion) {
+    messages.push("The selected region is not recognised, so nothing was searched for it.");
   }
   if (unavailable.length > 0) {
     messages.push(`${unavailable.join(", ")} are temporarily unavailable.`);
@@ -274,7 +278,8 @@ export function SearchView({
   const incompleteEmpty = results?.length === 0 && queryMeta != null && (
     queryMeta.execution_status === "timeout" || queryMeta.execution_status === "partial"
     || Object.values(queryMeta.sources).some((source) =>
-      source.reason === "budget_exhausted" || source.status === "error" || source.status === "unavailable")
+      source.reason === "budget_exhausted" || source.status === "error"
+      || (source.status === "unavailable" && source.reason !== "unknown_region"))
   );
 
   return (
