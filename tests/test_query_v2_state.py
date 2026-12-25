@@ -364,7 +364,7 @@ def test_ctgov_state_uses_one_ranked_condition_or_outcome_request(monkeypatch):
     def respond(request: httpx.Request):
         requests.append(request)
         study_ids = ["NCT-CONDITION", "NCT-OUTCOME"] + [
-            f"NCT-{index:03d}" for index in range(99)
+            f"NCT-{index:03d}" for index in range(engine.CTGOV_STUDY_LIMIT - 1)
         ]
         return httpx.Response(
             200,
@@ -400,7 +400,7 @@ def test_ctgov_state_uses_one_ranked_condition_or_outcome_request(monkeypatch):
     assert {"NCT-CONDITION", "NCT-OUTCOME"} <= {
         row["study_id"] for row in branch.rows
     }
-    assert len({row["study_id"] for row in branch.rows}) == 100
+    assert len({row["study_id"] for row in branch.rows}) == engine.CTGOV_STUDY_LIMIT
     assert branch.truncated is True
     assert len(requests) == 1
     expression = requests[0].url.params["query.term"]
