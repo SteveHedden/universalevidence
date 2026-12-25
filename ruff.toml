@@ -1,0 +1,10 @@
+# Minimal on purpose: only rules that catch real breakage and pass on the
+# current tree. Widen deliberately; do not run `ruff --fix` or `ruff format`
+# across the repo.
+target-version = "py311"
+extend-exclude = ["site/node_modules", "site/dist"]
+
+[lint]
+# E9: syntax/IO errors, F63/F7: invalid comparisons and syntax-level misuse,
+# F82: undefined names.
+select = ["E9", "F63", "F7", "F82"]
