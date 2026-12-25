@@ -530,7 +530,7 @@ def test_stored_dynamic_state_projection_treats_empty_retained_forest_as_unrestr
     assert support == {(CHILD, INTERVENTION): (study,)}
 
 
-def test_stored_transport_timeouts_are_reported_as_cacheable_budget_exhaustion(
+def test_stored_transport_timeouts_are_reported_as_uncacheable_budget_exhaustion(
     monkeypatch,
 ):
     async def regions(_query):
@@ -570,7 +570,9 @@ def test_stored_transport_timeouts_are_reported_as_cacheable_budget_exhaustion(
         assert source["status"] == "included"
         assert source["reason"] == "budget_exhausted"
         assert source["budget_exhausted"] is True
-    assert graph_v2.GraphV2Cache.cacheable(payload) is True
+        assert source["deadline_exceeded"] is True
+    assert "deadline_exceeded" not in payload["meta"]["sources"]["ctgov"]
+    assert graph_v2.GraphV2Cache.cacheable(payload) is False
 
 
 def test_graph_deadline_cancels_and_reaps_all_pending_source_tasks(monkeypatch):
@@ -623,6 +625,11 @@ def test_graph_deadline_cancels_and_reaps_all_pending_source_tasks(monkeypatch):
         source["reason"] == "budget_exhausted"
         for source in payload["meta"]["sources"].values()
     )
+    assert all(
+        source["deadline_exceeded"] is True
+        for source in payload["meta"]["sources"].values()
+    )
+    assert graph_v2.GraphV2Cache.cacheable(payload) is False
 
 
 def test_graph_v2_payload_uses_specific_children_and_distinct_source_counts():
@@ -2696,6 +2703,51 @@ def test_graph_cache_uses_short_ttl_for_sound_budget_limited_partials():
 
     assert calls == 2
     assert cache.hits == 1
+
+
+def test_graph_cache_does_not_retain_sources_dropped_at_a_deadline():
+    cache = GraphV2Cache(random_uniform=lambda _low, _high: 0.0)
+    calls = 0
+
+    async def execute():
+        nonlocal calls
+        calls += 1
+        dropped = calls == 1
+        return {
+            "nodes": [{"id": ROOT}],
+            "edges": [{"id": "edge", "kind": "evidence"}],
+            "meta": {
+                "truncated": dropped,
+                "approximate": dropped,
+                "sound": True,
+                "sources": {
+                    "aea": {"status": "included", "reason": None},
+                    "ctgov": (
+                        graph_v2._deadline_source_meta()
+                        if dropped
+                        else {"status": "included", "reason": None}
+                    ),
+                },
+            },
+        }
+
+    first, first_status = asyncio.run(
+        cache.get_or_execute_with_status({"condition": ROOT}, execute)
+    )
+    second, second_status = asyncio.run(
+        cache.get_or_execute_with_status({"condition": ROOT}, execute)
+    )
+    third, third_status = asyncio.run(
+        cache.get_or_execute_with_status({"condition": ROOT}, execute)
+    )
+
+    assert first["meta"]["truncated"] is True
+    assert (first_status, second_status, third_status) == ("miss", "miss", "hit")
+    assert second["meta"]["truncated"] is False
+    assert third == second
+    assert calls == 2
+    assert cache.stats()["uncacheable_responses"] == 1
+    assert cache.stats()["entries"] == 1
 
 
 def test_graph_cache_reuses_deterministic_source_limit_partials():

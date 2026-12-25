@@ -20,6 +20,7 @@ from api.routes.graph import router as graph_router
 from api.routes.graph_v2 import router as graph_v2_router
 from api.routes.query import router as query_router
 from api.routes.query_v2 import router as query_v2_router
+from api.routes.ready import router as ready_router
 from api.routes.taxonomy import router as taxonomy_router
 from api.routes.taxonomy import prewarm_trees
 from api.routes.vocab import router as vocab_router
@@ -58,6 +59,12 @@ async def lifespan(app: FastAPI):
     # the six-second request deadline: synchronous Fuseki work cannot be
     # cancelled once delegated to a worker thread.
     await asyncio.to_thread(prewarm_graph_direct_state_crosswalks)
+    # The graph route keeps its own parsed taxonomy graphs, separate from the
+    # ones warmed above. Parse them here so the first graph request does not
+    # spend seconds on it while the caller waits.
+    from api.routes.graph_v2 import _intervention_graph, _state_graph
+    await asyncio.to_thread(_state_graph)
+    await asyncio.to_thread(_intervention_graph)
     from api.cache_warming import warm_common_queries
     cache_warm_task = asyncio.create_task(warm_common_queries())
     yield
@@ -76,6 +83,11 @@ app.add_middleware(QueryResponseTimingMiddleware)
 async def health() -> dict[str, str]:
     """Report that the API process is accepting requests."""
     return {"status": "ok"}
+
+
+# Readiness is separate: /health says the process is up, /ready says its
+# inputs and the triple store are complete enough to answer correctly.
+app.include_router(ready_router)
 
 app.add_middleware(
     CORSMiddleware,

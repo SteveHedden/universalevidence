@@ -1132,6 +1132,19 @@ def _failed_source_meta(reason: str, *, status: str = "error") -> dict[str, Any]
     }
 
 
+def _deadline_source_meta() -> dict[str, Any]:
+    """Describe a source whose whole contribution was lost to the clock.
+
+    ``budget_exhausted`` is also the reason for deterministic caps, which are
+    stable and worth caching. A source dropped at a deadline is not: the next
+    execution may well complete, so the cache must not retain this answer.
+    """
+    return {
+        **_failed_source_meta("budget_exhausted", status="included"),
+        "deadline_exceeded": True,
+    }
+
+
 def _effective_stored_query(
     query: CanonicalQuery,
     regions: RegionIndex,
@@ -1664,9 +1677,7 @@ async def execute_graph_v2(query: CanonicalQuery) -> dict[str, Any]:
     timings: dict[str, float] = {}
     for source_id, task in tasks.items():
         if task in pending:
-            source_meta[source_id] = _failed_source_meta(
-                "budget_exhausted", status="included"
-            )
+            source_meta[source_id] = _deadline_source_meta()
             timings[source_id] = GRAPH_DEADLINE_SECONDS * 1000
             continue
         try:
@@ -1677,9 +1688,7 @@ async def execute_graph_v2(query: CanonicalQuery) -> dict[str, Any]:
             httpx.TimeoutException,
         ):
             rows = []
-            meta = _failed_source_meta(
-                "budget_exhausted", status="included"
-            )
+            meta = _deadline_source_meta()
             duration_ms = (
                 time.monotonic()
                 - started_by_source.get(source_id, time.monotonic())
@@ -2489,9 +2498,7 @@ async def execute_edge_details(
     for source_id, task in tasks.items():
         if task in pending:
             rows: Sequence[Mapping[str, Any]] = []
-            meta = _failed_source_meta(
-                "budget_exhausted", status="included"
-            )
+            meta = _deadline_source_meta()
         else:
             try:
                 rows, meta = task.result()
@@ -2501,9 +2508,7 @@ async def execute_edge_details(
                 httpx.TimeoutException,
             ):
                 rows = []
-                meta = _failed_source_meta(
-                    "budget_exhausted", status="included"
-                )
+                meta = _deadline_source_meta()
             except Exception:
                 logger.warning("graph-v2 detail %s failed", source_id, exc_info=True)
                 rows = []

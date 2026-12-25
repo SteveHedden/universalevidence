@@ -84,7 +84,8 @@ Add `intervention` or `region` to restrict the query. Repeat a parameter for mul
 | `/taxonomy/condition/tree` | State hierarchy |
 | `/ontology/State` | Browser-readable class documentation |
 | `/docs`, `/openapi.json` | Interactive API reference and machine-readable schema |
-| `/health` | API process readiness; not a guarantee that every upstream registry is available |
+| `/health` | Liveness only: the API process is accepting requests. It says nothing about data |
+| `/ready` | Readiness: 200 only when required local inputs, settings and Fuseki content are in place, otherwise 503 with the failed checks. See [deployment notes](deploy/VPS_SETUP.md#readiness-check-before-switching-traffic). Not a guarantee that every upstream registry is available |
 
 Search responses contain `results` and `meta`. Inspect `meta.sources`, `truncated`, `approximate` and `execution_status` before interpreting results as complete. Search has a configurable default 10-second server budget and preserves completed-source results when others fail or time out. A study may appear in multiple intervention groups; presentation rows are not unique-study counts. Limits apply per source branch, and Graph has additional presentation limits. See the [Search API reference](contracts/query-v2/README.md) for details; the legacy `/query` and `/graph` routes have different response formats.
 
