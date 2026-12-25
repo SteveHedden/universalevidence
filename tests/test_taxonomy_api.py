@@ -247,3 +247,30 @@ def test_taxonomy_live_fuseki_smoke():
 
     assert response.status_code == 200
     assert any(row["label"] == "Child Malnutrition" for row in response.json())
+
+
+def test_normalize_rows_does_not_depend_on_row_order():
+    uri = "https://universalevidence.com/vocab/states/Example"
+    rows = [
+        {"uri": uri, "label": "Example", "broader": "https://example.org/b", "altLabel": "zeta"},
+        {"uri": uri, "label": "Example", "broader": "https://example.org/a", "altLabel": "Alpha"},
+        {"uri": uri, "label": "Another name", "altLabel": "beta", "definition": "Second."},
+        {"uri": uri, "label": "Example", "altLabel": "alpha", "definition": "First."},
+    ]
+    forward = taxonomy.normalize_rows(rows)
+    backward = taxonomy.normalize_rows(list(reversed(rows)))
+    assert forward == backward
+    assert forward == [
+        {
+            "uri": uri,
+            "label": "Another name",
+            "broader": ["https://example.org/a", "https://example.org/b"],
+            "altLabels": ["Alpha", "alpha", "beta", "zeta"],
+            "definition": "First.",
+        }
+    ]
+
+
+def test_normalize_rows_falls_back_to_the_uri_tail_without_a_label():
+    rows = [{"uri": "https://universalevidence.com/vocab/states/Example", "altLabel": "x"}]
+    assert taxonomy.normalize_rows(rows)[0]["label"] == "Example"
