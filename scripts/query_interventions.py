@@ -1724,9 +1724,13 @@ def lookup_matched_outcome_concepts(study_uris, graph_uri):
         "GRAPH <" + graph_uri + "> { ?study ue:matchesOutcome ?concept . } "
         "GRAPH <" + TAXONOMY_GRAPH_URI + "> { "
         "?concept a ue:State ; "
-        "skos:prefLabel ?label . "
+        "skos:prefLabel ?label . } "
+        # Drop a concept when the same study also matches one of its narrower
+        # concepts. The study's matches are in the source graph and the hierarchy
+        # is in the taxonomy graph, so each half names its own graph.
         "FILTER NOT EXISTS { "
-        "?study ue:matchesOutcome ?narrower . "
+        "GRAPH <" + graph_uri + "> { ?study ue:matchesOutcome ?narrower . } "
+        "GRAPH <" + TAXONOMY_GRAPH_URI + "> { "
         "?concept skos:narrowerTransitive ?narrower . } } }"
     )
     rows = sparql_select(query)
