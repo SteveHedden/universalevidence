@@ -73,12 +73,21 @@ DEFAULT_TAXONOMY_SOURCES = (
 
 
 def _input_record(path: Path) -> dict[str, Any]:
-    """Describe one exact loader input without depending on file timestamps."""
+    """Describe one exact loader input without depending on file timestamps.
+
+    The recorded path is the input's place in the checkout, so the same bytes
+    give the same version wherever the data behind a link or mount is kept.
+    Only an input named from outside the checkout keeps its full path.
+    """
+    lexical = Path(os.path.abspath(path))
     resolved = path.resolve()
-    try:
-        relative = resolved.relative_to(REPO_ROOT.resolve()).as_posix()
-    except ValueError:
-        relative = str(resolved)
+    relative = str(resolved)
+    for candidate, root in ((lexical, Path(os.path.abspath(REPO_ROOT))), (resolved, REPO_ROOT.resolve())):
+        try:
+            relative = candidate.relative_to(root).as_posix()
+            break
+        except ValueError:
+            continue
     payload = path.read_bytes()
     return {
         "path": relative,
