@@ -120,6 +120,14 @@ Do not assume a CDN honors `Vary` without checking its active configuration.
 
 ## Tests and builds
 
+### Quick check
+
+```bash
+make check
+```
+
+Runs, in about 1.5 minutes: `ruff check` (minimal rules in `ruff.toml`), the Python tests in a `.venv` built from `requirements-production.lock` (needs `uv`), and the site's `tsc --noEmit` and unit tests (`npm ci`, so needs npm). It does not run `npm run build`. Targets `lint`, `test-py` and `test-site` run each part alone.
+
 Frontend tests run without registry data:
 
 ```bash
@@ -137,6 +145,6 @@ Selected backend conformance checks run without the private registry snapshots:
 .venv/bin/python -m pytest -q tests/test_vocabulary_measurements.py tests/test_dependency_notices.py
 ```
 
-The broader backend suite is not yet fully self-contained. Some tests require separately supplied crosswalks, geographic mirrors or registry snapshots; older integration tests also contain obsolete expectations. Running the entire suite without those inputs will fail. Fixture provenance is documented in [tests/fixtures/README.md](tests/fixtures/README.md).
+The broader backend suite is not yet fully self-contained. Some tests require separately supplied crosswalks, geographic mirrors or registry snapshots; older integration tests also contain obsolete expectations. Tests that need such data are skipped by default (`tests/data_skips.py`) so the quick check gives the same result on every machine; `make check-data` runs them against whatever copy of the data is present, and has not been verified against any particular copy. Known test/code disagreements are strict expected failures (`tests/known_failures.py`), so a fix shows up as an unexpected pass and the list can only shrink. Fixture provenance is documented in [tests/fixtures/README.md](tests/fixtures/README.md).
 
 Container builds collect Python dependency license notices. Build success alone does not validate dataset completeness or live registry access. See [deployment requirements and verification](deploy/VPS_SETUP.md) before operating a persistent instance.
