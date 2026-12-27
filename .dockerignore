@@ -9,6 +9,10 @@ venv
 
 # Private operations and agent working state
 ops/
+docs/
+reference/
+.mcp.json
+.env.*
 reports/
 output/
 .taskmaster/
