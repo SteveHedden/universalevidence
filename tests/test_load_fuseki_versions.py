@@ -262,3 +262,40 @@ def test_compose_skip_existing_migrates_unversioned_raw_graphs_safely(
         load_fuseki._input_record(aea)["sha256"],
         load_fuseki._input_record(who)["sha256"],
     }
+
+
+def _checkout_with_linked_input(base, monkeypatch):
+    checkout = base / "checkout"
+    release = base / "release"
+    (checkout / "data" / "raw").mkdir(parents=True)
+    release.mkdir(parents=True)
+    (release / "aea-rct-raw.ttl").write_text("@prefix ex: <https://example.org/> . ex:s ex:p ex:o .\n")
+    linked = checkout / "data" / "raw" / "aea-rct-raw.ttl"
+    linked.symlink_to(release / "aea-rct-raw.ttl")
+    monkeypatch.setattr(load_fuseki, "REPO_ROOT", checkout)
+    return linked
+
+
+def test_linked_input_has_the_same_version_wherever_the_release_is_kept(tmp_path, monkeypatch):
+    manifests = []
+    for place in ("first", "second"):
+        linked = _checkout_with_linked_input(tmp_path / place, monkeypatch)
+        manifests.append(
+            load_fuseki.build_version_manifest(taxonomy_sources=(), dataset_sources=(linked,))
+        )
+
+    first, second = manifests
+    assert first["dataset"]["inputs"] == second["dataset"]["inputs"]
+    assert first["dataset"]["inputs"][0]["path"] == "data/raw/aea-rct-raw.ttl"
+    assert first["datasetVersion"] == second["datasetVersion"]
+
+
+def test_input_named_from_outside_the_checkout_keeps_its_full_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(load_fuseki, "REPO_ROOT", tmp_path / "checkout")
+    outside = tmp_path / "elsewhere" / "aea.ttl"
+    outside.parent.mkdir()
+    outside.write_text("@prefix ex: <https://example.org/> . ex:s ex:p ex:o .\n")
+
+    record = load_fuseki._input_record(outside)
+
+    assert record["path"] == str(outside.resolve())
