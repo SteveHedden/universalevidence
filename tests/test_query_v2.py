@@ -2014,13 +2014,13 @@ def test_ctgov_graph_fails_closed_when_required_mesh_fallback_fails(monkeypatch)
 
 
 def test_graph_attribution_does_not_add_work_to_ordinary_ctgov_search(monkeypatch):
-    raw_study = {"protocolSection": {"identificationModule": {"nctId": "NCT-GRAPH"}}}
+    raw_study = {"protocolSection": {"identificationModule": {"nctId": "NCT00000001"}}}
     calls = {"upstream": 0, "condition_enrichment": 0, "intervention_enrichment": 0}
 
     def map_study(_raw, _iso, **_kwargs):
         return {
             "source": "CT.gov",
-            "nctId": "NCT-GRAPH",
+            "nctId": "NCT00000001",
             "_intervention_names": ["RUTF"],
             "condition_mesh_uris": ["mesh:child-malnutrition"],
             "intervention_mesh_uris": [],
@@ -2109,7 +2109,7 @@ def test_ctgov_condition_enrichment_uses_tracked_states_taxonomy():
 def test_ctgov_adapter_caps_unique_studies_then_expands_interventions(monkeypatch):
     raw_studies = [
         {"protocolSection": {"identificationModule": {"nctId": f"NCT{index:04d}"}}}
-        for index in range(101)
+        for index in range(query_v2_engine.CTGOV_STUDY_LIMIT + 1)
     ]
 
     def map_study(raw, _iso, **_kwargs):
@@ -2153,10 +2153,10 @@ def test_ctgov_adapter_caps_unique_studies_then_expands_interventions(monkeypatc
     )
 
     assert branch.truncated is True
-    assert len({row["study_id"] for row in branch.rows}) == 100
-    assert len(branch.rows) == 300
-    assert len(looked_up) == 100
-    assert "http://id.nlm.nih.gov/mesh/D000100" not in looked_up
+    assert len({row["study_id"] for row in branch.rows}) == query_v2_engine.CTGOV_STUDY_LIMIT
+    assert len(branch.rows) == 3 * query_v2_engine.CTGOV_STUDY_LIMIT
+    assert len(looked_up) == query_v2_engine.CTGOV_STUDY_LIMIT
+    assert f"http://id.nlm.nih.gov/mesh/D{query_v2_engine.CTGOV_STUDY_LIMIT:06d}" not in looked_up
     assert "LocationGeoPoint" in CTGOV_V2_FIELDS
     assert "PrimaryOutcomeMeasure" in CTGOV_V2_FIELDS
     assert "ResultsSection" in CTGOV_V2_FIELDS
