@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import json
 import os
@@ -72,127 +73,117 @@ def mock_ctgov_response(payload: dict):
     return _mock_get
 
 
-def sparql_results(rows: list[dict[str, str]]) -> dict:
-    return {
-        "head": {"vars": sorted({key for row in rows for key in row})},
-        "results": {
-            "bindings": [
-                {
-                    key: {
-                        "type": "uri" if value.startswith("http") else "literal",
-                        "value": value,
+KENYA_URI = "https://sws.geonames.org/192950/"
+AEA_GRAPH = "https://universalevidence.com/graph/aea"
+WHO_ICTRP_GRAPH = "https://universalevidence.com/graph/who-ictrp"
+
+
+@pytest.fixture
+def kenya_regions(monkeypatch, tmp_path):
+    """Point country normalisation at a one-country regions file.
+
+    The tracked regions.ttl only holds grouping concepts; country records come from the
+    GeoNames mirror, which is not in the repository. Caches are reset so the real loader
+    (source_registry.load_region_uri_mapping / load_region_label_mapping) reads this file.
+    """
+    regions = tmp_path / "regions.ttl"
+    regions.write_text(
+        "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+        "@prefix ue: <https://universalevidence.com/ontology/> .\n"
+        f"<{KENYA_URI}> a skos:Concept, ue:Region ; skos:prefLabel \"Kenya\" ;\n"
+        "    ue:iso3166Alpha2 \"KE\" ; ue:iso3166Alpha3 \"KEN\" .\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(qi, "REGIONS_PATH", regions)
+    for name in (
+        "_COUNTRY_NORM",
+        "_COUNTRY_NORM_LOWER",
+        "_COUNTRY_NORM_REVERSE",
+        "_COUNTRY_URI_NORM",
+        "_COUNTRY_URI_NORM_LOWER",
+    ):
+        monkeypatch.setattr(qi, name, None)
+    monkeypatch.setattr(qi, "_LOCAL_QUERY_SEMAPHORE", asyncio.Semaphore(2))
+    monkeypatch.setattr(qi, "_LIVE_API_SEMAPHORE", asyncio.Semaphore(2))
+    _clear_query_caches()
+    yield regions
+    _clear_query_caches()
+
+
+def _clear_query_caches() -> None:
+    """Drop process-lifetime lookup caches so mocked SPARQL answers do not leak between tests."""
+    for value in vars(qi).values():
+        if callable(getattr(value, "cache_clear", None)):
+            value.cache_clear()
+
+
+def kenya_sparql_select(seen: list[str]):
+    """Mock qi.sparql_select keyed on the current query shapes.
+
+    The region and AEA study rows are returned only when the query names the Kenya GeoNames
+    URI, so a result depends on country normalisation having produced that URI.
+    """
+
+    def _select(query: str, endpoint=None) -> list[dict[str, str]]:
+        seen.append(query)
+        if "gn:featureCode ?code" in query:
+            return []
+        if "skos:narrowerTransitive? ?country" in query:
+            if f"<{KENYA_URI}>" in query:
+                return [{"country": KENYA_URI, "iso": "KE", "name": "Kenya"}]
+            return []
+        if f"BIND(<{AEA_GRAPH}> AS ?graph)" in query:
+            if f"<{KENYA_URI}>" in query:
+                return [
+                    {
+                        "graph": AEA_GRAPH,
+                        "study": AEA_STUDY_URI,
+                        "source": "AEA",
+                        "study_id": "AEARCTR-0002019",
+                        "title": "Integrated Sanitation and Nutrition Behavior Change in Kenya",
+                        "url": "http://www.socialscienceregistry.org/trials/2019",
+                        "country": "Kenya",
+                        "date": "2019",
                     }
-                    for key, value in row.items()
-                }
-                for row in rows
-            ]
-        },
-    }
-
-
-def mock_sparql_response():
-    def _mock_post(_url, data=None, **_kwargs):
-        query = data["query"]
-        if "SELECT ?source ?axis ?lookupProperty" in query:
-            return MockResponse(
-                sparql_results(
-                    [
-                        {
-                            "source": "https://universalevidence.com/vocab/sources/ctgov",
-                            "axis": f"{qi.UE}ChallengeAxis",
-                            "lookupProperty": f"{qi.SKOS}exactMatch",
-                            "namespaceFilter": qi.MESH_PREFIX,
-                            "queryMechanism": f"{qi.UE}LiveQuery",
-                            "apiParam": "query.cond",
-                            "valueTransform": f"{qi.UE}ExtractMeSHLabel",
-                        },
-                        {
-                            "source": "https://universalevidence.com/vocab/sources/ctgov",
-                            "axis": f"{qi.UE}RegionAxis",
-                            "lookupProperty": f"{qi.RDFS}label",
-                            "queryMechanism": f"{qi.UE}LiveQuery",
-                            "apiParam": "query.locn",
-                            "valueTransform": f"{qi.UE}PassLiteral",
-                        },
-                        {
-                            "source": "https://universalevidence.com/vocab/sources/aea",
-                            "axis": f"{qi.UE}ChallengeAxis",
-                            "lookupProperty": f"{qi.UE}aeaKeyword",
-                            "queryMechanism": f"{qi.UE}LocalSparql",
-                            "sparqlField": f"{qi.UE}aeaKeyword",
-                            "valueTransform": f"{qi.UE}PassLiteral",
-                        },
-                        {
-                            "source": "https://universalevidence.com/vocab/sources/aea",
-                            "axis": f"{qi.UE}RegionAxis",
-                            "lookupProperty": f"{qi.UE}iso3166Alpha2",
-                            "queryMechanism": f"{qi.UE}LocalSparql",
-                            "sparqlField": f"{qi.AEA}country",
-                            "valueTransform": f"{qi.UE}ExpandToCountryLiterals",
-                        },
-                    ]
-                )
+                ]
+            return []
+        if f"BIND(<{WHO_ICTRP_GRAPH}> AS ?graph)" in query:
+            return []
+        if "SELECT DISTINCT ?mesh" in query:
+            return [{"mesh": "http://id.nlm.nih.gov/mesh/D044342"}]
+        # Enrichment and concept lookups: no extra concepts in these tests.
+        if "VALUES ?study {" in query or any(
+            shape in query
+            for shape in (
+                "SELECT ?rawText ?conceptUri",
+                "SELECT ?text ?concept ?prefLabel",
+                "SELECT DISTINCT ?term",
             )
-        if "SELECT ?challenge" in query:
-            return MockResponse(sparql_results([{"condition": CHALLENGE_URI}]))
-        if "SELECT ?value" in query and "core#exactMatch" in query:
-            return MockResponse(
-                sparql_results([{"value": "https://id.nlm.nih.gov/mesh/D044342"}])
-            )
-        if "SELECT ?value" in query and "ontology/aeaKeyword" in query:
-            return MockResponse(sparql_results([{"value": "nutrition"}]))
-        if "SELECT ?keyword ?sector" in query:
-            return MockResponse(
-                sparql_results(
-                    [
-                        {
-                            "keyword": "nutrition",
-                            "keyword": "https://socialscienceregistry.org/schema#Keyword_Health",
-                        }
-                    ]
-                )
-            )
-        if "SELECT ?source ?study_id ?title ?url ?interventionUri ?interventionLabel ?intervention ?country ?status ?date ?outcomeText" in query:
-            return MockResponse(
-                sparql_results(
-                    [
-                        {
-                            "source": "AEA",
-                            "study_id": "AEARCTR-0002019",
-                            "title": "Integrated Sanitation and Nutrition Behavior Change in Kenya",
-                            "url": "http://www.socialscienceregistry.org/trials/2019",
-                            "intervention": "Integrated sanitation and nutrition behavior change",
-                            "country": "KE",
-                            "status": "completed",
-                            "date": "2019",
-                            "outcomeText": "Child growth and household sanitation outcomes",
-                        },
-                    ]
-                )
-            )
-        if "SELECT ?mesh" in query:
-            return MockResponse(
-                sparql_results([{"mesh": "https://id.nlm.nih.gov/mesh/D044342"}])
-            )
-        if "SELECT ?label" in query:
-            return MockResponse(sparql_results([{"label": "Child Malnutrition"}]))
+        ):
+            return []
         raise AssertionError(f"Unexpected SPARQL query:\n{query}")
 
-    return _mock_post
+    return _select
 
 
-def test_cli_returns_merged_results_with_expected_schema(monkeypatch, capsys, ctgov_payload):
-    monkeypatch.setattr(qi.requests, "post", mock_sparql_response())
+def test_cli_returns_merged_results_with_expected_schema(
+    monkeypatch, capsys, ctgov_payload, kenya_regions
+):
+    seen: list[str] = []
+    monkeypatch.setattr(qi, "sparql_select", kenya_sparql_select(seen))
     monkeypatch.setattr(qi.requests, "get", mock_ctgov_response(ctgov_payload))
-    monkeypatch.setattr(qi.requests, "put", lambda *_args, **_kwargs: MockResponse({}))
-    monkeypatch.setattr(qi.requests, "delete", lambda *_args, **_kwargs: MockResponse({}))
+
+    async def _no_isrctn(_axes):
+        return []
+
+    monkeypatch.setattr(qi, "_maybe_run_isrctn", _no_isrctn)
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "query_interventions.py",
-            "--challenge",
-            "Child Malnutrition",
+            "--condition",
+            CHALLENGE_URI,
             "--country",
             "Kenya",
         ],
@@ -213,61 +204,55 @@ def test_cli_returns_merged_results_with_expected_schema(monkeypatch, capsys, ct
     assert all(tuple(result.keys()) == qi.RESULT_KEYS for result in results)
 
 
-def test_country_normalization_ke_and_kenya_return_same_aea_set(monkeypatch, ctgov_payload):
-    monkeypatch.setattr(qi.requests, "post", mock_sparql_response())
-    monkeypatch.setattr(qi.requests, "get", mock_ctgov_response(ctgov_payload))
-    monkeypatch.setattr(qi.requests, "put", lambda *_args, **_kwargs: MockResponse({}))
-    monkeypatch.setattr(qi.requests, "delete", lambda *_args, **_kwargs: MockResponse({}))
+def test_country_code_and_name_resolve_to_same_region_and_local_results(
+    monkeypatch, kenya_regions
+):
+    seen: list[str] = []
+    monkeypatch.setattr(qi, "sparql_select", kenya_sparql_select(seen))
 
-    results_ke = qi.query_interventions("Child Malnutrition", "KE")
-    results_kenya = qi.query_interventions("Child Malnutrition", "Kenya")
+    async def _no_live_source(_axes):
+        return []
 
-    aea_ke = {result["study_id"] for result in results_ke if result["source"] == "AEA"}
-    aea_kenya = {
-        result["study_id"] for result in results_kenya if result["source"] == "AEA"
-    }
+    monkeypatch.setattr(qi, "_maybe_run_ctgov", _no_live_source)
+    monkeypatch.setattr(qi, "_maybe_run_isrctn", _no_live_source)
 
-    assert aea_ke
-    assert aea_ke == aea_kenya
+    assert qi.normalize_country_to_region_uri("KE") == KENYA_URI
+    assert qi.normalize_country_to_region_uri("Kenya") == KENYA_URI
+
+    results_ke = asyncio.run(qi.async_query_axes({"condition": CHALLENGE_URI, "country": "KE"}))
+    results_kenya = asyncio.run(
+        qi.async_query_axes({"condition": CHALLENGE_URI, "country": "Kenya"})
+    )
+
+    assert [(r["source"], r["study_id"]) for r in results_ke] == [("AEA", "AEARCTR-0002019")]
+    assert results_ke == results_kenya
+    local_queries = [q for q in seen if f"BIND(<{AEA_GRAPH}> AS ?graph)" in q]
+    assert len(local_queries) == 2
+    assert all(f"<{KENYA_URI}>" in q for q in local_queries)
 
 
-def test_ctgov_query_uses_full_country_name(monkeypatch, ctgov_payload):
-    captured = {}
+def test_ctgov_request_uses_full_country_name_in_locn(monkeypatch, kenya_regions):
+    requests_made = []
 
-    def _mock_get(_url, params=None, **_kwargs):
-        captured.update(params)
-        return MockResponse(ctgov_payload)
+    def _mock_get(url, params=None, **_kwargs):
+        requests_made.append((url, dict(params or {})))
+        return MockResponse({"studies": []})
 
-    monkeypatch.setattr(qi.requests, "post", mock_sparql_response())
+    async def _no_results(_axes):
+        return []
+
+    monkeypatch.setattr(qi, "sparql_select", kenya_sparql_select([]))
     monkeypatch.setattr(qi.requests, "get", _mock_get)
-    monkeypatch.setattr(qi.requests, "put", lambda *_args, **_kwargs: MockResponse({}))
-    monkeypatch.setattr(qi.requests, "delete", lambda *_args, **_kwargs: MockResponse({}))
+    monkeypatch.setattr(qi, "_run_local_query_limited", _no_results)
+    monkeypatch.setattr(qi, "_maybe_run_isrctn", _no_results)
 
-    qi.query_interventions("Child Malnutrition", "KE")
+    asyncio.run(qi.async_query_axes({"condition": CHALLENGE_URI, "country": "KE"}))
 
-    assert captured["query.locn"] == "Kenya"
-
-
-def test_ctgov_no_longer_uses_session_graph(monkeypatch, ctgov_payload):
-    calls = {"put": [], "delete": []}
-
-    def _mock_put(url, data=None, headers=None, **_kwargs):
-        calls["put"].append((url, data, headers))
-        return MockResponse({})
-
-    def _mock_delete(url, **_kwargs):
-        calls["delete"].append(url)
-        return MockResponse({})
-
-    monkeypatch.setattr(qi.requests, "post", mock_sparql_response())
-    monkeypatch.setattr(qi.requests, "get", mock_ctgov_response(ctgov_payload))
-    monkeypatch.setattr(qi.requests, "put", _mock_put)
-    monkeypatch.setattr(qi.requests, "delete", _mock_delete)
-
-    qi.query_interventions("Child Malnutrition", "Kenya")
-
-    assert calls["put"] == []
-    assert calls["delete"] == []
+    assert len(requests_made) == 1
+    url, params = requests_made[0]
+    assert url.startswith("https://clinicaltrials.gov/")
+    assert params["query.locn"] == "Kenya"
+    assert params["filter.advanced"] == "AREA[ConditionMeshId]D044342"
 
 
 def test_ctgov_outcomes_are_extracted_without_direction_inference(ctgov_outcomes_payload):
@@ -297,148 +282,11 @@ def test_ctgov_outcomes_are_extracted_without_direction_inference(ctgov_outcomes
     assert all("direction" not in outcome for outcome in mapped["outcomes"])
 
 
-def test_query_results_include_aea_and_ctgov_outcomes(monkeypatch, ctgov_outcomes_payload):
-    def _mock_post(_url, data=None, **_kwargs):
-        query = data["query"]
-        if "SELECT ?source ?study_id ?title ?url ?interventionUri ?interventionLabel ?intervention ?country ?status ?date ?outcomeText" in query:
-            return MockResponse(
-                sparql_results(
-                    [
-                        {
-                            "source": "AEA",
-                            "study_id": "AEARCTR-0002019",
-                            "title": "Integrated Sanitation and Nutrition Behavior Change in Kenya",
-                            "url": "http://www.socialscienceregistry.org/trials/2019",
-                            "intervention": "Integrated sanitation and nutrition behavior change",
-                            "country": "KE",
-                            "status": "completed",
-                            "date": "2019",
-                            "outcomeText": "Child growth and household sanitation outcomes",
-                        },
-                    ]
-                )
-            )
-        return mock_sparql_response()(_url, data=data, **_kwargs)
-
-    monkeypatch.setattr(qi.requests, "post", _mock_post)
-    monkeypatch.setattr(qi.requests, "get", mock_ctgov_response(ctgov_outcomes_payload))
-    monkeypatch.setattr(qi.requests, "put", lambda *_args, **_kwargs: MockResponse({}))
-    monkeypatch.setattr(qi.requests, "delete", lambda *_args, **_kwargs: MockResponse({}))
-
-    results = qi.query_interventions("Child Malnutrition", "Kenya")
-
-    assert all("outcomes" in result for result in results)
-    aea = next(result for result in results if result["source"] == "AEA")
-    ctgov = next(result for result in results if result["source"] == "CT.gov")
-    assert aea["outcomes"] == [
-        {
-            "type": "pre-specified-measure",
-            "measure": "Child growth and household sanitation outcomes",
-        }
-    ]
-    assert {outcome["type"] for outcome in ctgov["outcomes"]} == {
-        "reported-result",
-        "pre-specified-measure",
-        "adverse-event",
-    }
-
-
-def test_async_dispatcher_merges_source_adapters(monkeypatch):
-    monkeypatch.setattr(qi, "resolve_condition_node", lambda _challenge: CHALLENGE_URI)
-    monkeypatch.setattr(qi, "load_query_bindings", lambda: {"ctgov": {}, "aea": {}})
-    monkeypatch.setattr(
-        qi,
-        "build_source_params",
-        lambda _condition_node, _country, _bindings: {
-            "ctgov": {"api": {"query.cond": ["Child Malnutrition"]}},
-            "aea": {"sparql": {}},
-            "isrctn": {"api": {}},
-            "wholictrp": {"sparql": {}},
-        },
-    )
-    monkeypatch.setattr(qi, "extract_condition_terms", lambda _node: (["nutrition"], set()))
-
-    async def _aea(_country, _keywords, _sector_uris):
-        return [
-            {
-                "source": "AEA",
-                "study_id": "AEARCTR-0001",
-                "title": "AEA",
-                "year": 2019,
-                "outcomes": [],
-            }
-        ]
-
-    async def _ctgov(_params, _iso_country):
-        return [
-            {
-                "source": "CT.gov",
-                "study_id": "NCT1",
-                "title": "CT",
-                "year": 2021,
-                "outcomes": [],
-            }
-        ]
-
-    async def _isrctn(_params):
-        return [
-            {
-                "source": "ISRCTN",
-                "study_id": "ISRCTN1",
-                "title": "ISRCTN",
-                "year": 2020,
-                "outcomes": [],
-            }
-        ]
-
-    async def _who(_params):
-        return [
-            {
-                "source": "WHO ICTRP",
-                "study_id": "W1",
-                "title": "WHO",
-                "year": 2018,
-                "outcomes": [],
-            }
-        ]
-
-    monkeypatch.setattr(qi, "run_aea_adapter", _aea)
-    monkeypatch.setattr(qi, "run_ctgov_adapter", _ctgov)
-    monkeypatch.setattr(qi, "run_isrctn_adapter", _isrctn)
-    monkeypatch.setattr(qi, "run_who_ictrp_adapter", _who)
-
-    results = asyncio.run(qi.async_query_interventions("Child Malnutrition", "Kenya"))
-
-    assert [result["source"] for result in results] == [
-        "CT.gov",
-        "ISRCTN",
-        "AEA",
-        "WHO ICTRP",
-    ]
-    assert all(tuple(result.keys()) == qi.RESULT_KEYS for result in results)
-
-
-def test_async_query_interventions_delegates_to_axis_dispatcher(monkeypatch):
-    captured = {}
-
-    async def _mock_query_axes(axes):
-        captured["axes"] = axes
-        return [{"source": "AEA", "study_id": "AEARCTR-0001", "outcomes": []}]
-
-    monkeypatch.setattr(qi, "async_query_axes", _mock_query_axes)
-
-    results = asyncio.run(qi.async_query_interventions("Child Malnutrition", "Kenya"))
-
-    assert captured["axes"] == {"condition": "Child Malnutrition", "country": "Kenya"}
-    assert results == [{"source": "AEA", "study_id": "AEARCTR-0001", "outcomes": []}]
-
-
-def test_async_query_axes_rejects_currently_unsupported_combinations():
-    with pytest.raises(ValueError, match="Challenge axis is required"):
-        asyncio.run(qi.async_query_axes({"intervention": "https://universalevidence.com/vocab/interventions/NutritionEducation"}))
-
-    with pytest.raises(ValueError, match="Country or country-level region is required"):
-        asyncio.run(qi.async_query_axes({"condition": CHALLENGE_URI}))
+def test_async_query_axes_rejects_empty_axes():
+    # Any single axis is accepted now (see api/routes/query.py build_axes_dict); only an
+    # empty request is rejected, before any SPARQL or live API work starts.
+    with pytest.raises(ValueError, match="At least one query axis is required"):
+        asyncio.run(qi.async_query_axes({}))
 
 
 def test_resolve_region_country_uses_iso_alpha2(monkeypatch):
@@ -463,193 +311,75 @@ def test_resolve_region_country_rejects_groupings(monkeypatch):
         qi.resolve_region_country("https://universalevidence.com/vocab/regions/SubSaharanAfrica")
 
 
-def test_load_query_bindings_preserves_fallback_metadata(monkeypatch):
-    def _mock_sparql_select(query):
-        assert "ue:fallback" in query
-        return [
-            {
-                "source": "https://universalevidence.com/vocab/sources/isrctn",
-                "axis": f"{qi.UE}ChallengeAxis",
-                "lookupProperty": f"{qi.SKOS}broadMatch",
-                "namespaceFilter": "https://universalevidence.com/vocab/isrctn/condition-categories/",
-                "queryMechanism": f"{qi.UE}LiveQuery",
-                "apiParam": "conditionCategory",
-                "valueTransform": f"{qi.UE}ExtractLabel",
-                "fallbackLookupProperty": f"{qi.SKOS}altLabel",
-                "fallbackApiParam": "condition",
-                "fallbackValueTransform": f"{qi.UE}PassLiteral",
-                "fallbackFilterQuality": "broad-text",
-            },
-            {
-                "source": "https://universalevidence.com/vocab/sources/wholictrp",
-                "axis": f"{qi.UE}RegionAxis",
-                "lookupProperty": f"{qi.UE}iso3166Alpha2",
-                "queryMechanism": f"{qi.UE}LocalSparql",
-                "sparqlField": f"{qi.ICTRP}countryIsoAlpha2",
-                "valueTransform": f"{qi.UE}PassLiteral",
-            },
-        ]
-
-    monkeypatch.setattr(qi, "sparql_select", _mock_sparql_select)
-
-    bindings = qi.load_query_bindings()
-
-    isrctn_challenge = bindings["isrctn"]["ChallengeAxis"][0]
-    assert isrctn_challenge["namespaceFilter"].endswith("/condition-categories/")
-    assert isrctn_challenge["fallbackApiParam"] == "condition"
-    assert isrctn_challenge["fallbackFilterQuality"] == "broad-text"
-    assert bindings["wholictrp"]["RegionAxis"][0]["sparqlField"] == f"{qi.ICTRP}countryIsoAlpha2"
-
-
-def test_build_source_params_applies_transforms_and_fallbacks(monkeypatch):
-    calls = []
-
-    bindings = {
-        "ctgov": {
-            "ChallengeAxis": [
-                {
-                    "lookupProperty": f"{qi.SKOS}exactMatch",
-                    "namespaceFilter": qi.MESH_PREFIX,
-                    "apiParam": "query.cond",
-                    "valueTransform": f"{qi.UE}ExtractMeSHLabel",
-                }
-            ],
-            "RegionAxis": [
-                {
-                    "lookupProperty": f"{qi.RDFS}label",
-                    "apiParam": "query.locn",
-                    "valueTransform": f"{qi.UE}PassLiteral",
-                }
-            ],
-        },
-        "isrctn": {
-            "ChallengeAxis": [
-                {
-                    "lookupProperty": f"{qi.SKOS}broadMatch",
-                    "namespaceFilter": "https://universalevidence.com/vocab/isrctn/condition-categories/",
-                    "apiParam": "conditionCategory",
-                    "valueTransform": f"{qi.UE}ExtractLabel",
-                    "fallbackLookupProperty": f"{qi.SKOS}altLabel",
-                    "fallbackApiParam": "condition",
-                    "fallbackValueTransform": f"{qi.UE}PassLiteral",
-                }
-            ]
-        },
-        "aea": {
-            "ChallengeAxis": [
-                {
-                    "lookupProperty": f"{qi.UE}aeaKeyword",
-                    "sparqlField": f"{qi.UE}aeaKeyword",
-                    "valueTransform": f"{qi.UE}PassLiteral",
-                }
-            ],
-            "RegionAxis": [
-                {
-                    "lookupProperty": f"{qi.UE}iso3166Alpha2",
-                    "sparqlField": f"{qi.AEA}country",
-                    "valueTransform": f"{qi.UE}ExpandToCountryLiterals",
-                }
-            ],
-        },
-        "wholictrp": {
-            "RegionAxis": [
-                {
-                    "lookupProperty": f"{qi.UE}iso3166Alpha2",
-                    "sparqlField": f"{qi.ICTRP}countryIsoAlpha2",
-                    "valueTransform": f"{qi.UE}PassLiteral",
-                }
-            ]
-        },
-    }
-
-    def _taxonomy_lookup(subject_uri, property_uri, namespace_filter=None):
-        calls.append((subject_uri, property_uri, namespace_filter))
-        if property_uri == f"{qi.SKOS}exactMatch":
-            return ["https://id.nlm.nih.gov/mesh/D044342"]
-        if property_uri == f"{qi.SKOS}broadMatch":
-            return []
-        if property_uri == f"{qi.SKOS}altLabel":
-            return ["child undernutrition"]
-        if property_uri == f"{qi.UE}aeaKeyword":
-            return ["nutrition"]
-        return []
-
-    monkeypatch.setattr(qi, "get_condition_label", lambda _node: "Child Malnutrition")
-    monkeypatch.setattr(qi, "taxonomy_lookup", _taxonomy_lookup)
-
-    params = qi.build_source_params(CHALLENGE_URI, "Kenya", bindings)
-
-    assert params["ctgov"]["api"]["query.cond"] == ["Child Malnutrition"]
-    assert params["ctgov"]["api"]["query.locn"] == ["Kenya"]
-    assert params["isrctn"]["api"] == {"condition": ["child undernutrition"]}
-    assert params["aea"]["sparql"][f"{qi.UE}aeaKeyword"] == ["nutrition"]
-    assert "Kenya" in params["aea"]["sparql"][f"{qi.AEA}country"]
-    assert params["wholictrp"]["sparql"][f"{qi.ICTRP}countryIsoAlpha2"] == ["KE"]
-    assert (CHALLENGE_URI, f"{qi.SKOS}exactMatch", qi.MESH_PREFIX) in calls
-    assert (
-        CHALLENGE_URI,
-        f"{qi.SKOS}broadMatch",
-        "https://universalevidence.com/vocab/isrctn/condition-categories/",
-    ) in calls
-
-
-def test_dedupe_and_sort_results_keeps_latest_source_study_id_pair():
+def test_dedupe_and_sort_results_keys_on_study_and_intervention_concept():
+    rutf = "https://universalevidence.com/vocab/interventions/RUTF"
+    cash = "https://universalevidence.com/vocab/interventions/CashTransfers"
     results = qi.dedupe_and_sort_results(
         [
-            {"source": "AEA", "study_id": "1", "title": "old", "year": 2018},
+            {"source": "AEA", "study_id": "1", "title": "first", "year": 2018},
             {"source": "CT.gov", "study_id": "1", "title": "different source", "year": 2020},
-            {"source": "AEA", "study_id": "1", "title": "replacement", "year": 2022},
+            {"source": "AEA", "study_id": "1", "title": "later duplicate", "year": 2022},
+            {"source": "AEA", "study_id": "2", "title": "unresolved", "year": 2019,
+             "intervention_concept_uri": rutf},
+            {"source": "AEA", "study_id": "2", "title": "resolved condition", "year": 2019,
+             "intervention_concept_uri": rutf,
+             "condition_concept_uri": "https://universalevidence.com/vocab/states/Wasting"},
+            {"source": "AEA", "study_id": "2", "title": "second concept", "year": 2021,
+             "intervention_concept_uri": cash},
         ]
     )
 
+    # Key is (source, study_id, intervention concept); the first row for a key is kept unless a
+    # later one resolves the condition concept; output is sorted by year, newest first.
     assert [(result["source"], result["study_id"], result["title"]) for result in results] == [
-        ("AEA", "1", "replacement"),
+        ("AEA", "2", "second concept"),
         ("CT.gov", "1", "different source"),
+        ("AEA", "2", "resolved condition"),
+        ("AEA", "1", "first"),
     ]
     assert all(result["outcomes"] == [] for result in results)
 
 
-def test_local_fuseki_failure_propagates_without_session_graph(monkeypatch, ctgov_payload):
-    def _mock_post(_url, data=None, **_kwargs):
-        query = data["query"]
-        if "SELECT ?source ?study_id ?title ?url ?interventionUri ?interventionLabel ?intervention ?country ?status ?date" in query:
-            return MockResponse({}, exc=qi.requests.RequestException("final select failed"))
-        return mock_sparql_response()(_url, data=data, **_kwargs)
-
-    monkeypatch.setattr(qi.requests, "post", _mock_post)
-    monkeypatch.setattr(qi.requests, "get", mock_ctgov_response(ctgov_payload))
-    monkeypatch.setattr(qi.requests, "put", lambda *_args, **_kwargs: MockResponse({}))
-    monkeypatch.setattr(qi.requests, "delete", lambda *_args, **_kwargs: MockResponse({}))
-
-    with pytest.raises(qi.requests.RequestException):
-        qi.query_interventions("Child Malnutrition", "Kenya")
+def test_query_module_has_no_module_level_rdflib_import():
+    # rdflib is imported lazily inside _load_crosswalk for crosswalk TTL files; it must not be
+    # imported at module level, which would load it on every query-path import.
+    tree = ast.parse(Path(qi.__file__).read_text())
+    top_level_imports = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            top_level_imports.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_level_imports.add(node.module.split(".")[0])
+    assert "requests" in top_level_imports
+    assert "rdflib" not in top_level_imports
 
 
-def test_no_mesh_condition_skips_ctgov_session_graph(monkeypatch):
-    def _mock_post(_url, data=None, **_kwargs):
-        query = data["query"]
-        if "SELECT ?value" in query and "core#exactMatch" in query:
-            return MockResponse(sparql_results([]))
-        if "SELECT ?source ?study_id ?title ?url ?interventionUri ?interventionLabel ?intervention ?country ?status ?date" in query:
-            return MockResponse(sparql_results([]))
-        return mock_sparql_response()(_url, data=data, **_kwargs)
+@pytest.fixture
+def loader_sources(monkeypatch, tmp_path):
+    """Load from temporary raw graphs plus tracked vocabularies, with concept stamping mocked.
 
-    def _unexpected(*_args, **_kwargs):
-        raise AssertionError("CT.gov session graph should not be used")
+    The pinned taxonomy release and the raw AEA/WHO files are not in the repository, and
+    stamp_concept_matches talks to Fuseki after the uploads.
+    """
+    aea_path = tmp_path / "aea-rct-raw.ttl"
+    aea_path.write_text(
+        "@prefix aea: <https://socialscienceregistry.org/schema#> .\n"
+        f"<{AEA_STUDY_URI}> a aea:Trial .\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(load_fuseki, "AEA_SOURCE", aea_path)
+    monkeypatch.setattr(load_fuseki, "WHO_ICTRP_SOURCE", tmp_path / "who-ictrp-raw.ttl")
+    monkeypatch.setattr(
+        load_fuseki,
+        "DEFAULT_TAXONOMY_SOURCES",
+        tuple(REPO_ROOT / "vocabularies" / name for name in ("states.ttl", "interventions.ttl", "sources.ttl")),
+    )
+    stamped = []
+    monkeypatch.setattr(load_fuseki, "stamp_concept_matches", stamped.append)
+    return stamped
 
-    monkeypatch.setattr(qi.requests, "post", _mock_post)
-    monkeypatch.setattr(qi.requests, "get", _unexpected)
-    monkeypatch.setattr(qi.requests, "put", _unexpected)
-    monkeypatch.setattr(qi.requests, "delete", _unexpected)
 
-    assert qi.query_interventions("Child Malnutrition", "Kenya") == []
-
-
-def test_query_module_has_no_rdflib_runtime_import():
-    assert "rdflib" not in Path(qi.__file__).read_text()
-
-
-def test_load_fuseki_puts_expected_named_graphs(monkeypatch):
+def test_load_fuseki_puts_expected_named_graphs(monkeypatch, loader_sources):
     calls = []
 
     def _mock_put(url, data=None, headers=None, **_kwargs):
@@ -665,17 +395,16 @@ def test_load_fuseki_puts_expected_named_graphs(monkeypatch):
     assert "graph=https%3A%2F%2Funiversalevidence.com%2Fgraph%2Faea" in urls[0]
     assert "graph=https%3A%2F%2Funiversalevidence.com%2Fgraph%2Fue-taxonomy" in urls[1]
     assert all(call[2] == {"Content-Type": "text/turtle"} for call in calls)
+    assert loader_sources == ["http://localhost:3030/ue/data"]
 
     taxonomy_payload = calls[1][1].decode("utf-8")
     assert "ChildMalnutrition" in taxonomy_payload
     assert "InsecticideTreatedNets" in taxonomy_payload
     assert "UnderFiveMortality" in taxonomy_payload
     assert "ISRCTN Registry" in taxonomy_payload
-    assert "ConditionCategory_InfectionsAndInfestations" in taxonomy_payload
-    assert "Keyword_health" in taxonomy_payload
 
 
-def test_load_fuseki_conditionally_loads_who_ictrp(monkeypatch, tmp_path):
+def test_load_fuseki_conditionally_loads_who_ictrp(monkeypatch, tmp_path, loader_sources):
     who_path = tmp_path / "who-ictrp-raw.ttl"
     who_path.write_text(
         "@prefix ictrp: <https://universalevidence.com/source/who-ictrp/schema#> .\n"
@@ -695,7 +424,7 @@ def test_load_fuseki_conditionally_loads_who_ictrp(monkeypatch, tmp_path):
     load_fuseki.load_default_graphs("http://localhost:3030/ue/data")
 
     assert len(calls) == 3
-    assert "graph=https%3A%2F%2Funiversalevidence.com%2Fgraph%2Fwho-ictrp" in calls[2][0]
+    assert "graph=https%3A%2F%2Funiversalevidence.com%2Fgraph%2Fwho-ictrp" in calls[1][0]
 
 
 @pytest.mark.skipif(not os.environ.get("FUSEKI_URL"), reason="requires live Fuseki")

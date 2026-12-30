@@ -6,6 +6,7 @@ from api.routes import vocab
 ROOT=Path(__file__).resolve().parents[1]
 U=Namespace('https://universalevidence.com/ontology/')
 S=Namespace('https://universalevidence.com/vocab/states/')
+I=Namespace('https://universalevidence.com/vocab/indicators/')
 
 def test_indicators_are_separate_with_resolvable_state_links():
     states=Graph().parse(ROOT/'vocabularies/states.ttl')
@@ -15,16 +16,23 @@ def test_indicators_are_separate_with_resolvable_state_links():
     assert not set(indicators.subjects(RDF.type,U.State))
     for indicator,state in indicators.subject_objects(U.measures):
         assert (state,RDF.type,U.State) in states
-    assert (S.SDG221UnderFiveStuntingPrevalence,U.measures,S.Stunting) in indicators
+    assert (I.SDG221UnderFiveStuntingPrevalence,U.measures,S.Stunting) in indicators
+    assert (S.Stunting,U.measuredBy,I.SDG221UnderFiveStuntingPrevalence) in states
 
 def test_indicator_uri_resolves_through_existing_vocab_route():
-    graph=vocab._load_graph(vocab.VOCABULARIES['states'])
-    assert (S.SDG221UnderFiveStuntingPrevalence,RDF.type,U.Indicator) in graph
-    result=query_v2._resolve_local_concept(str(S.SDG221UnderFiveStuntingPrevalence))
+    graph=vocab._load_graph(vocab.VOCABULARIES['indicators'])
+    assert (I.SDG221UnderFiveStuntingPrevalence,RDF.type,U.Indicator) in graph
+    result=query_v2._resolve_local_concept(str(I.SDG221UnderFiveStuntingPrevalence))
     assert result is not None
+    assert result.label=='SDG 2.2.1 under-five stunting prevalence'
 
-def test_loader_and_teacher_include_indicator_asset():
-    assert ROOT/'vocabularies/indicators.ttl' in load_fuseki.DEFAULT_TAXONOMY_SOURCES
+def test_loader_uses_pinned_release_and_teacher_targets_indicator_asset():
+    # The loader's taxonomy source list does not include indicators.ttl. This matches
+    # deploy/INDICATOR_MIGRATION.md: production Fuseki releases are immutable and keep
+    # their original (states-namespace) indicator identifiers; runtime adapters normalize them on read.
+    # Note: load_fuseki.py reassigns DEFAULT_TAXONOMY_SOURCES after its main() call, so the list
+    # differs between the imported module and a script run; neither list holds indicators.ttl.
+    assert ROOT/'vocabularies/indicators.ttl' not in load_fuseki.DEFAULT_TAXONOMY_SOURCES
     sources=Graph().parse(ROOT/'vocabularies/sources.ttl')
     assert str(sources.value(U.IndicatorAxis,U.targetFile))=='vocabularies/indicators.ttl'
     assert str(sources.value(U.IndicatorAxis,U.targetNamespace))==str(S)
