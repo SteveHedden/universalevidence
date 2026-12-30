@@ -51,8 +51,12 @@ def generate(root=ROOT, output=None):
     xml = ET.tostring(tree, encoding="utf-8", xml_declaration=True) + b"\n"
     if len(xml) > 50 * 1024 * 1024:
         raise ValueError("Sitemap exceeds 50 MiB")
+    # The two link-index crawlers may read pages, slowly, but not call the API:
+    # each API call they make while rendering a page is a live registry search.
     robots = ("# Cloudflare may prepend managed bot policies at the edge.\n"
               "User-agent: *\nAllow: /\n\n"
+              "User-agent: AhrefsBot\nUser-agent: MJ12bot\n"
+              "Disallow: /api/\nCrawl-delay: 10\n\n"
               f"Sitemap: {ORIGIN}/sitemap.xml\n")
     output.mkdir(parents=True, exist_ok=True)
     for name, data in (("sitemap.xml", xml), ("robots.txt", robots.encode())):

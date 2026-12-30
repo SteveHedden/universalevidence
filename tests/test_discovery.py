@@ -24,6 +24,11 @@ def test_actual_release_coverage_and_robots(tmp_path):
     parser = RobotFileParser(); parser.parse(robots.splitlines())
     assert parser.can_fetch("Googlebot", ORIGIN + "/vocab/states/Malaria")
     assert parser.site_maps() == [ORIGIN + "/sitemap.xml"]
+    assert parser.can_fetch("Googlebot", ORIGIN + "/api/query/v2")
+    for crawler in ("AhrefsBot", "MJ12bot"):
+        assert parser.can_fetch(crawler, ORIGIN + "/vocab/states/Malaria")
+        assert not parser.can_fetch(crawler, ORIGIN + "/api/query/v2")
+        assert parser.crawl_delay(crawler) == 10
     first = (tmp_path / "sitemap.xml").read_bytes()
     generate(output=tmp_path)
     assert first == (tmp_path / "sitemap.xml").read_bytes()
