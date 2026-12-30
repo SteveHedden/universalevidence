@@ -67,6 +67,27 @@ def atomic_bytes(data, path, mode=0o644):
             os.unlink(temp)
 
 
+def read_link(path):
+    """Absolute target of the current-release link, or None when it is absent."""
+    if not os.path.lexists(path):
+        return None
+    require(os.path.islink(path), 'Current-release path exists and is not a link')
+    # The kernel's reading, so a relative hand-made link under a linked parent is reported correctly.
+    return os.path.realpath(path)
+
+
+def move_link(path, target):
+    # rename(2) swaps the link in one step; readers see the old or the new target.
+    # symlink(2) refuses an existing name, so only a link made by this call is ever removed.
+    temp = '%s.new-%s' % (path, os.urandom(8).hex())
+    os.symlink(str(target), temp)
+    try:
+        os.replace(temp, path)
+    except OSError:
+        os.unlink(temp)
+        raise
+
+
 @contextmanager
 def lock(path):
     # The operator supplies the EXISTING shared deployment lock from the runbook.
@@ -88,6 +109,25 @@ class Release:
 
     def config(self, path):
         return json.loads(self.compose(path, 'config', '--format', 'json'))
+
+    def api_hashes(self, path):
+        """Hashes Compose may have stamped on an API container started from this file.
+
+        `up --no-deps` leaves the service's depends_on out of the stamped hash (seen on
+        Compose 2.27), while `config --hash` includes it, so both forms are accepted.
+        """
+        found = self.compose(path, 'config', '--hash', 'api').strip().split()
+        require(len(found) == 2 and found[0] == 'api', 'Compose did not report an API config hash')
+        hashes = {found[1]}
+        conf = self.config(path)
+        if conf.get('services', {}).get('api', {}).pop('depends_on', None):
+            with tempfile.TemporaryDirectory() as tmp:
+                bare = Path(tmp) / 'compose.json'
+                atomic_bytes(json.dumps(conf).encode(), bare, 0o600)
+                found = self.compose(bare, 'config', '--hash', 'api').strip().split()
+            require(len(found) == 2 and found[0] == 'api', 'Compose did not report an API config hash')
+            hashes.add(found[1])
+        return hashes
 
     def inspect(self, name):
         return json.loads(self.run(['docker', 'inspect', name]))[0]
@@ -117,15 +157,25 @@ class Release:
         require(candidate == expected, 'Effective Compose drift beyond API image')
         require('loader' in before['services'], 'Separately pinned loader is required')
         require(before['services']['loader'].get('image') == p['loader_image'], 'Loader pin mismatch')
-        require(not Path(p['receipt_dir']).exists(), 'Receipt directory already exists; inspect before retry')
+        # Compose records the path it is given, so the receipt is always addressed by its real path.
+        require(not os.path.islink(p['receipt_dir'].rstrip('/') or '/'), 'Receipt directory must not be a link')
+        self.root = Path(p['receipt_dir']).resolve()
+        require(not self.root.exists(), 'Receipt directory already exists; inspect before retry')
+        self.link, self.previous = p.get('current_link'), None
+        if self.link is not None:
+            require(os.path.isabs(self.link) and os.path.isdir(os.path.dirname(self.link)), 'Current-release link needs an existing absolute parent')
+            # The link names a directory of private Compose snapshots; keep it out of anything served or tracked.
+            parent = Path(os.path.dirname(self.link)).resolve()
+            for key in ('webroot', 'static_root', 'source_checkout'):
+                require(not parent.is_relative_to(Path(p[key]).resolve()), 'Current-release link must sit outside published and source directories')
+            self.previous = read_link(self.link)
         api = self.inspect(p['api_container'])
         labels = api['Config']['Labels']
         require(labels['com.docker.compose.project'] == p['project'], 'Wrong Compose project')
         require(labels['com.docker.compose.project.config_files'] == str(Path(p['current_compose']).resolve()), 'Current Compose path differs from running API')
         require(api['Image'] == p['old_image'], 'Running API baseline mismatch')
-        config_hash = self.compose(p['current_compose'], 'config', '--hash', 'api').strip().split()
-        require(len(config_hash) == 2 and config_hash[0] == 'api' and
-                config_hash[1] == labels.get('com.docker.compose.config-hash'), 'Running API differs from effective baseline Compose')
+        require(labels.get('com.docker.compose.config-hash') in self.api_hashes(p['current_compose']),
+                'Running API differs from effective baseline Compose')
         require(api['State'].get('Health', {}).get('Status') == 'healthy', 'Baseline API unhealthy')
         image = json.loads(self.run(['docker', 'image', 'inspect', p['new_image']]))[0]
         require(image['Id'] == p['new_image'], 'Candidate image missing')
@@ -175,7 +225,7 @@ class Release:
             self.preflight()
             if not apply:
                 return {'status': 'validated', 'production_mutated': False}
-            root = Path(self.p['receipt_dir'])
+            root = self.root
             root.mkdir(mode=0o700)
             # Snapshot effective configs, independent of subsequent input-file edits.
             for name, conf in [('rollback', self.rollback), ('production', self.candidate)]:
@@ -224,19 +274,91 @@ class Release:
                 atomic_bytes(json.dumps(result).encode(), root / 'receipt.json', 0o600)
                 raise ReleaseError('Release failed; ' + result['status'] + '; inspect private receipt') from None
             result = {'status': 'deployed', 'source_commit': self.p['source_commit'], 'image': self.p['new_image']}
+            if self.link is not None:
+                result.update(previous_release=self.previous, current_link='pending')
+            # The receipt is written before the link moves, so the link never names a directory without one.
             atomic_bytes(json.dumps(result).encode(), root / 'receipt.json', 0o600)
+            if self.link is not None:
+                # Last step, after every check. The link is a pointer for people and for --status;
+                # the running container stays the record, so a failure here does not undo the release.
+                try:
+                    move_link(self.link, root)
+                    result['current_link'] = 'moved'
+                except OSError:
+                    result['current_link'] = 'not_moved'
+                try:
+                    atomic_bytes(json.dumps(result).encode(), root / 'receipt.json', 0o600)
+                except OSError:
+                    pass  # The receipt keeps 'pending'; --status reports where the link points.
             return result
+
+    def status(self):
+        """Read-only: what is running, and whether the current-release link agrees with it."""
+        p = self.p
+        api = self.inspect(p['api_container'])
+        labels = api['Config'].get('Labels') or {}
+        running = labels.get('com.docker.compose.project.config_files')
+        out = {'status': 'status', 'running_image': api['Image'],
+               'health': api['State'].get('Health', {}).get('Status'),
+               # The next plan's current_compose must be exactly this path.
+               'running_compose': running}
+
+        def matches(path):
+            # The config hash ignores the file's path; the path label goes stale on a path-only change.
+            try:
+                return labels.get('com.docker.compose.config-hash') in self.api_hashes(path)
+            except (ReleaseError, OSError, ValueError):
+                return None
+
+        def pages_live(target):
+            # Whether every file that release published still has the released bytes.
+            try:
+                plan = json.loads((Path(target) / 'plan.json').read_text())
+                if not plan['static']:
+                    return None  # Nothing was published, so there is nothing to compare.
+                return all(sha(child(plan['webroot'], name)) == item['sha256'] for name, item in plan['static'].items())
+            except (ReleaseError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                return None
+
+        out['running_matches_its_compose'] = matches(running) if running else None
+        link = p.get('current_link')
+        if link is not None:
+            try:
+                target = read_link(link)
+            except (ReleaseError, TypeError, ValueError):
+                out.update(current_release=None, current_link_problem='not a link', link_matches_running=False)
+                return out
+            out['current_release'] = target
+            agrees, receipt = False, {}
+            if target is not None:
+                try:
+                    receipt = json.loads((Path(target) / 'receipt.json').read_text())
+                except (OSError, ValueError, RecursionError):
+                    receipt = {}
+                if not isinstance(receipt, dict):
+                    receipt = {}
+                # Image and settings only. A later release of the same image with other pages is not
+                # told apart here; link_release_files_live covers the files this release published.
+                agrees = (receipt.get('status') == 'deployed' and receipt.get('image') == api['Image']
+                          and matches(Path(target) / 'compose.production.json') is True)
+                out['link_release_files_live'] = pages_live(target)
+            out['link_matches_running'] = agrees
+        return out
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan', required=True, type=Path)
-    parser.add_argument('--apply', action='store_true', help='Activate production (default: preflight only)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true', help='Activate production (default: preflight only)')
+    mode.add_argument('--status', action='store_true', help='Report the running release and the current-release link; changes nothing')
     args = parser.parse_args()
     try:
         require(args.plan.stat().st_mode & 0o077 == 0, 'Plan must be private (0600)')
-        print(json.dumps(Release(json.loads(args.plan.read_text())).execute(args.apply)))
-    except (ReleaseError, OSError, ValueError, KeyError):
+        release = Release(json.loads(args.plan.read_text()))
+        result = release.status() if args.status else release.execute(args.apply)
+        print(json.dumps(result))
+    except (ReleaseError, OSError, ValueError, KeyError, RecursionError):
         parser.exit(1, 'Release rejected or failed; inspect private inputs/receipt. No secret output emitted.\n')
 
 
