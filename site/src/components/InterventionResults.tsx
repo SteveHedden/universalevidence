@@ -70,7 +70,7 @@ export function InterventionResults({state, intervention, context, active, child
     </div>}
     {!resultsOnly && <div role="tabpanel" id={`${id}-studies-panel`} aria-labelledby={`${id}-studies`} hidden={tab!=='studies'}>{children}</div>}
     <div role={resultsOnly?undefined:'tabpanel'} id={`${id}-results-panel`} aria-labelledby={resultsOnly?undefined:`${id}-results`} hidden={!resultsOnly && tab!=='results'}>
-    {!reviewedEvidenceAvailable(state, context) ? <p>Results are not available here yet.</p> : <div className="result-overview" aria-live="polite">
+    {reviewed?.status!=='available' && !reviewedEvidenceAvailable(state, context) ? <p>Results are not available here yet.</p> : <div className="result-overview" aria-live="polite">
       <h3>Results</h3>
       {loading && <p role="status">Loading results…</p>}
       {error && <p role="alert">Results unavailable: {error} <button onClick={()=>setAttempt(n=>n+1)}>Retry results</button></p>}

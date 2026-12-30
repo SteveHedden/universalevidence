@@ -70,6 +70,23 @@ test('initial-search snapshot serves Results without a second request',async()=>
  expect(screen.getByText('Reviewed result snapshot · included in this search.')).toBeVisible();
  expect(apiGet).not.toHaveBeenCalled();
 });
+test('a reviewed snapshot from the search is shown for a state outside the fixed list',()=>{
+ vi.mocked(apiGet).mockClear();
+ const other={...props,state:'https://universalevidence.com/vocab/states/Unemployment'};
+ render(<InterventionResults {...other} reviewed={{status:'available',graph:'urn:release',rows:[]}}><p>Matched study</p></InterventionResults>);
+ fireEvent.click(screen.getByRole('tab',{name:'Results'}));
+ expect(screen.queryByText('Results are not available here yet.')).toBeNull();
+ expect(screen.getByText('Reviewed result snapshot · included in this search.')).toBeVisible();
+ expect(apiGet).not.toHaveBeenCalled();
+});
+test('without a reviewed snapshot a state outside the fixed list still says results are not available',()=>{
+ vi.mocked(apiGet).mockClear();
+ const other={...props,state:'https://universalevidence.com/vocab/states/Unemployment'};
+ render(<InterventionResults {...other}><p>Matched study</p></InterventionResults>);
+ fireEvent.click(screen.getByRole('tab',{name:'Results'}));
+ expect(screen.getByText('Results are not available here yet.')).toBeVisible();
+ expect(apiGet).not.toHaveBeenCalled();
+});
 
 import writingRows from './task266WritingFixture.json';
 import type {ResultRow} from './InterventionResults';
