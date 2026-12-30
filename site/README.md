@@ -20,7 +20,7 @@ npm run test:run
 VITE_API_BASE_URL=/api npm run build
 ```
 
-The build checks TypeScript, generates dependency license notices and writes static assets to `dist/`. `/api` requires a same-origin reverse proxy to FastAPI. For a different API origin, set the base URL at build time and configure that origin's CORS policy to accept your frontend.
+The build checks TypeScript, generates dependency license notices and writes static assets to `dist/`. It also runs three Python scripts, so `python3` must be on the path with `rdflib` installed (the root `make check` environment in `.venv` has it). `/api` requires a same-origin reverse proxy to FastAPI. For a different API origin, set the base URL at build time and configure that origin's CORS policy to accept your frontend.
 
 `npm run preview` previews static assets locally; it is not a production backend and does not automatically provide an `/api` reverse proxy.
 
