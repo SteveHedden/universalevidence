@@ -1,0 +1,19 @@
+{
+  "schema": "ue-readiness-expectations-v1",
+  "description": "EXAMPLE ONLY. Every IRI, count and label below is synthetic. Copy this file outside the repository, replace the values with ones taken from the release you are about to serve, and point UE_READINESS_EXPECTATIONS at the copy.",
+  "graphs": [
+    {"iri": "https://example.org/graph/synthetic-taxonomy", "min_triples": 1000},
+    {"iri": "https://example.org/graph/synthetic-registry", "min_triples": 250}
+  ],
+  "concepts": [
+    {
+      "iri": "https://example.org/vocab/states/SyntheticState",
+      "label": "Synthetic state",
+      "graph": "https://example.org/graph/synthetic-taxonomy"
+    },
+    {
+      "iri": "https://example.org/vocab/interventions/SyntheticIntervention",
+      "label": "Synthetic intervention"
+    }
+  ]
+}
