@@ -987,7 +987,7 @@ async def execute_source(
             coverage="none",
             truncated=True,
             approximate=True,
-            reason="upstream_unavailable",
+            reason="unknown_region",
         )
     planning_query = query
     capability_partial = False

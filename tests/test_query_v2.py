@@ -2588,7 +2588,12 @@ def test_missing_region_assets_return_source_metadata_not_http_500():
     } == {"unavailable"}
     assert {
         meta["reason"] for meta in execution.payload["meta"]["sources"].values()
-    } == {"upstream_unavailable"}
+    } == {"unknown_region"}
+    assert {
+        (meta["coverage"], meta["truncated"], meta["approximate"])
+        for meta in execution.payload["meta"]["sources"].values()
+    } == {("none", True, True)}
+    assert execution.cacheable is False
 
 
 def test_query_v2_http_contract_uses_repeated_params_and_keeps_v1_shape(monkeypatch):
@@ -2705,6 +2710,7 @@ def test_stable_approximation_is_cacheable_but_transient_partial_is_not():
     assert execution("unsupported_admin_level", "excluded").cacheable is True
     assert execution("budget_exhausted").cacheable is False
     assert execution("upstream_unavailable", "unavailable").cacheable is False
+    assert execution("unknown_region", "unavailable").cacheable is False
 
 
 def test_runtime_response_shape_matches_frozen_required_metadata():

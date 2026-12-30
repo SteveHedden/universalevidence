@@ -212,3 +212,16 @@ it('discloses partial State enrichment without calling discovered studies unavai
  expect(await screen.findByText(/ClinicalTrials.gov State mapping is temporarily incomplete; discovered studies are retained/)).toBeVisible();
  expect(screen.queryByText(/ClinicalTrials.gov are temporarily unavailable/)).toBeNull();
 });
+
+it('says once that the region is not recognised instead of listing sources as unavailable',async()=>{
+ const user=userEvent.setup();
+ const unknownRegionSource={status:'unavailable',coverage:'none',returned_unique_studies:0,truncated:true,approximate:true,reason:'unknown_region'};
+ makeFetchMock({results:[],meta:{...emptyV2Response.meta,truncated:true,approximate:true,sources:{ctgov:unknownRegionSource,aea:unknownRegionSource,isrctn:unknownRegionSource,'who-ictrp':unknownRegionSource}}},[kenyaTerm]);
+ render(<SearchHarness />);
+ await user.type(screen.getByRole('combobox',{name:'Region'}),'Kenya');
+ await user.click(await screen.findByRole('button',{name:'Kenya'}));
+ await user.click(screen.getByRole('button',{name:'Search'}));
+ expect(await screen.findAllByText(/The selected region is not recognised, so nothing was searched for it\./)).toHaveLength(1);
+ expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
+ expect(screen.queryByText(/The search is incomplete/)).toBeNull();
+});
