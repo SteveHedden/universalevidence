@@ -852,6 +852,36 @@ SELECT DISTINCT ?term WHERE {{
     return terms
 
 
+_MATCH_TYPE_RANK = {"exact": 0, "close": 1}
+
+
+def _best_concept_per_key(
+    rows,
+    key_var: str,
+    uri_var: str,
+    label_var: str,
+    match_var: Optional[str] = None,
+) -> dict[str, tuple[str, str]]:
+    """Pick one (concept_uri, label) per key independent of SPARQL row order.
+
+    Winner is the lowest (match rank, concept URI, label): an exactMatch row
+    outranks a closeMatch row, then the lexically smallest concept URI wins.
+    Rows without a match type rank as exact.
+    """
+    best: dict[str, tuple[int, str, str]] = {}
+    for row in rows:
+        key = row.get(key_var, "")
+        uri = row.get(uri_var, "")
+        label = row.get(label_var, "")
+        if not (key and uri and label):
+            continue
+        rank = _MATCH_TYPE_RANK.get(row.get(match_var, "exact") if match_var else "exact", 1)
+        candidate = (rank, uri, label)
+        if key not in best or candidate < best[key]:
+            best[key] = candidate
+    return {key: (uri, label) for key, (_rank, uri, label) in best.items()}
+
+
 def lookup_intervention_concepts_by_label(texts: list[str]) -> dict[str, tuple[str, str]]:
     """Map raw intervention text strings to (concept_uri, concept_label) via prefLabel/altLabel.
 
@@ -873,15 +903,9 @@ SELECT ?text ?concept ?prefLabel WHERE {{
     VALUES ?text {{ {values_block} }}
   }}
 }}
+ORDER BY ?text ?concept
 """
-    result: dict[str, tuple[str, str]] = {}
-    for row in sparql_select(query):
-        text = row.get("text", "")
-        concept = row.get("concept", "")
-        label = row.get("prefLabel", "")
-        if text and concept and label and text not in result:
-            result[text] = (concept, label)
-    return result
+    return _best_concept_per_key(sparql_select(query), "text", "concept", "prefLabel")
 
 
 def extract_study_id(study: str) -> str:
@@ -967,17 +991,11 @@ SELECT ?rawText ?conceptUri ?conceptLabel ?matchType WHERE {{
                skos:prefLabel ?conceptLabel .
   }}
 }}
-ORDER BY ?rawText DESC(?matchType)
+ORDER BY ?rawText DESC(?matchType) ?conceptUri
 """
-    rows = sparql_select(query)
-    result: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        raw = row.get("rawText", "")
-        uri = row.get("conceptUri", "")
-        label = row.get("conceptLabel", "")
-        if raw and uri and label and raw not in result:
-            result[raw] = (uri, label)
-    return result
+    return _best_concept_per_key(
+        sparql_select(query), "rawText", "conceptUri", "conceptLabel", "matchType"
+    )
 
 
 @lru_cache(maxsize=1)
@@ -999,17 +1017,11 @@ SELECT ?rawText ?conceptUri ?conceptLabel ?matchType WHERE {{
     FILTER(STRSTARTS(STR(?entry), "https://universalevidence.com/crosswalk/ctgov-outcomes/"))
   }}
 }}
-ORDER BY ?rawText DESC(?matchType)
+ORDER BY ?rawText DESC(?matchType) ?conceptUri
 """
-    rows = sparql_select(query)
-    result: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        raw = row.get("rawText", "")
-        uri = row.get("conceptUri", "")
-        label = row.get("conceptLabel", "")
-        if raw and uri and label and raw not in result:
-            result[raw] = (uri, label)
-    return result
+    return _best_concept_per_key(
+        sparql_select(query), "rawText", "conceptUri", "conceptLabel", "matchType"
+    )
 
 
 @lru_cache(maxsize=1)
@@ -1032,17 +1044,11 @@ SELECT ?rawText ?conceptUri ?conceptLabel ?matchType WHERE {{
     FILTER(STRSTARTS(STR(?entry), "https://universalevidence.com/crosswalk/ctgov-interventions/"))
   }}
 }}
-ORDER BY ?rawText DESC(?matchType)
+ORDER BY ?rawText DESC(?matchType) ?conceptUri
 """
-    rows = sparql_select(query)
-    result: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        raw = row.get("rawText", "")
-        uri = row.get("conceptUri", "")
-        label = row.get("conceptLabel", "")
-        if raw and uri and label and raw not in result:
-            result[raw] = (uri, label)
-    return result
+    return _best_concept_per_key(
+        sparql_select(query), "rawText", "conceptUri", "conceptLabel", "matchType"
+    )
 
 
 def _attach_ctgov_intervention_concept(
@@ -1737,6 +1743,9 @@ def lookup_matched_outcome_concepts(study_uris, graph_uri):
         lbl = row.get("label", "")
         if study and uri and lbl:
             result.setdefault(study, []).append((uri, lbl))
+    # Callers show the first concept, so the order must not depend on row order.
+    for concepts in result.values():
+        concepts.sort()
     return result
 
 
@@ -1865,25 +1874,22 @@ def lookup_condition_concepts(study_uris: list[str]) -> dict[str, tuple[str, str
     query = f"""
 PREFIX ue:   <{UE}>
 PREFIX skos: <{SKOS}>
-SELECT ?study (MIN(?cUri) AS ?conditionUri) (SAMPLE(?cLabel) AS ?conditionLabel) WHERE {{
+SELECT ?study ?conditionUri ?conditionLabel WHERE {{
   VALUES ?study {{ {values} }}
   GRAPH <{aea_graph_uri}> {{
-    ?study ue:matchesCondition ?cUri .
+    ?study ue:matchesCondition ?conditionUri .
   }}
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
-    ?cUri skos:prefLabel ?cLabel .
+    ?conditionUri skos:prefLabel ?conditionLabel .
   }}
-}} GROUP BY ?study
+}}
+ORDER BY ?study ?conditionUri ?conditionLabel
 """
-    rows = sparql_select(query)
-    result: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        study = row.get("study")
-        uri = row.get("conditionUri", "")
-        label = row.get("conditionLabel", "")
-        if study and uri and label:
-            result[study] = (uri, label)
-    return result
+    # One condition per study, with that condition's own label. Aggregating the
+    # URI and the label separately could pair one concept's URI with another's label.
+    return _best_concept_per_key(
+        sparql_select(query), "study", "conditionUri", "conditionLabel"
+    )
 
 
 @lru_cache(maxsize=1)
@@ -1896,23 +1902,26 @@ def _load_mesh_state_map() -> dict[str, tuple[str, str]]:
     query = f"""
 PREFIX skos: <{SKOS}>
 PREFIX ue:   <{UE}>
-SELECT ?meshUri ?stateUri ?stateLabel WHERE {{
+SELECT ?meshUri ?stateUri ?stateLabel ?matchType WHERE {{
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
+    {{
+      ?stateUri skos:exactMatch ?meshUri .
+      BIND("exact" AS ?matchType)
+    }} UNION {{
+      ?stateUri skos:closeMatch ?meshUri .
+      BIND("close" AS ?matchType)
+    }}
     ?stateUri a ue:State ;
-             skos:prefLabel ?stateLabel ;
-             (skos:exactMatch|skos:closeMatch) ?meshUri .
+             skos:prefLabel ?stateLabel .
     FILTER(STRSTARTS(STR(?meshUri), "http://id.nlm.nih.gov/mesh/") ||
            STRSTARTS(STR(?meshUri), "https://id.nlm.nih.gov/mesh/"))
   }}
 }}
+ORDER BY ?meshUri DESC(?matchType) ?stateUri
 """
-    result: dict[str, tuple[str, str]] = {}
-    for row in sparql_select(query):
-        mesh = row.get("meshUri", "")
-        uri = row.get("stateUri", "")
-        label = row.get("stateLabel", "")
-        if mesh and uri and label and mesh not in result:
-            result[mesh] = (uri, label)
+    result = _best_concept_per_key(
+        sparql_select(query), "meshUri", "stateUri", "stateLabel", "matchType"
+    )
     logger.info("Loaded %d MeSH→State mappings into memory", len(result))
     return result
 
@@ -1931,23 +1940,30 @@ def _load_mesh_intervention_map() -> dict[str, tuple[str, str]]:
     query = f"""
 PREFIX skos: <{SKOS}>
 PREFIX ue:   <{UE}>
-SELECT ?meshUri ?interventionUri ?interventionLabel WHERE {{
+SELECT ?meshUri ?interventionUri ?interventionLabel ?matchType WHERE {{
   GRAPH <{TAXONOMY_GRAPH_URI}> {{
+    {{
+      ?interventionUri skos:exactMatch ?meshUri .
+      BIND("exact" AS ?matchType)
+    }} UNION {{
+      ?interventionUri skos:closeMatch ?meshUri .
+      BIND("close" AS ?matchType)
+    }}
     ?interventionUri a ue:Intervention ;
-             skos:prefLabel ?interventionLabel ;
-             (skos:exactMatch|skos:closeMatch) ?meshUri .
+             skos:prefLabel ?interventionLabel .
     FILTER(STRSTARTS(STR(?meshUri), "http://id.nlm.nih.gov/mesh/") ||
            STRSTARTS(STR(?meshUri), "https://id.nlm.nih.gov/mesh/"))
   }}
 }}
+ORDER BY ?meshUri DESC(?matchType) ?interventionUri
 """
-    result: dict[str, tuple[str, str]] = {}
-    for row in sparql_select(query):
-        mesh = row.get("meshUri", "")
-        uri = row.get("interventionUri", "")
-        label = row.get("interventionLabel", "")
-        if mesh and uri and label and mesh not in result:
-            result[mesh] = (uri, label)
+    result = _best_concept_per_key(
+        sparql_select(query),
+        "meshUri",
+        "interventionUri",
+        "interventionLabel",
+        "matchType",
+    )
     logger.info("Loaded %d MeSH\u2192Intervention mappings into memory", len(result))
     return result
 
