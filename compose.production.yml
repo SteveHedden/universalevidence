@@ -1,0 +1,98 @@
+# The production stack's settings, with every secret and every host-specific
+# value given by name. Nothing here is a credential, a host path or an image
+# tag: those come from the environment (a private file passed with
+# --env-file), and a missing one stops Compose before anything starts.
+#
+# This file records what runs; it is not a deployment procedure. Releases
+# replace only the API container, with --no-deps --no-build.
+name: universalevidence
+
+services:
+  fuseki:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.fuseki
+    command: ["--tdb2", "--loc", "/fuseki-data/ue", "--update", "/ue"]
+    ports:
+      - "127.0.0.1:3030:3030"
+    restart: unless-stopped
+    mem_limit: 3400m
+    volumes:
+      - fuseki-data:/fuseki-data/ue
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O - 'http://localhost:3030/ue/query?query=ASK%7B%7D' >/dev/null 2>&1 || curl -fsS 'http://localhost:3030/ue/query?query=ASK%7B%7D' >/dev/null",
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
+
+  # Ran once to fill the data volume from a prepared release folder. It is not
+  # the loader in scripts/; the script it runs ships inside the loader image.
+  loader:
+    image: "${UE_LOADER_IMAGE:?set UE_LOADER_IMAGE}"
+    build: .
+    depends_on:
+      fuseki:
+        condition: service_healthy
+    restart: "no"
+    command: ["python", "/app/load_release.py"]
+    environment:
+      R2_ENDPOINT_URL: "${R2_ENDPOINT_URL:?set R2_ENDPOINT_URL}"
+      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID}"
+      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY}"
+      R2_BUCKET: "${R2_BUCKET:?set R2_BUCKET}"
+      UE_GRAPH_VERSION_MANIFEST: "/manifests/graph-versions.json"
+    volumes:
+      - loader-manifests:/manifests
+      - "${UE_RELEASE_DIR:?set UE_RELEASE_DIR}:/release:ro"
+      - "${UE_RELEASE_DIR}/raw:/app/data/raw:ro"
+
+  api:
+    image: "${UE_API_IMAGE:?set UE_API_IMAGE}"
+    build: .
+    depends_on:
+      fuseki:
+        condition: service_healthy
+      loader:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    mem_limit: 3g
+    memswap_limit: 4g
+    environment:
+      FUSEKI_URL: "http://fuseki:3030/ue/query"
+      UE_GRAPH_VERSION_MANIFEST: "/manifests/graph-versions.json"
+      UE_COMPACT_RESULTS_GRAPH: "${UE_COMPACT_RESULTS_GRAPH:?set UE_COMPACT_RESULTS_GRAPH}"
+      UE_RESULT_RELEASE: "${UE_RESULT_RELEASE:-}"
+      QUERY_V2_RESPONSE_TIMEOUT_SECONDS: "10"
+      LIVE_API_MAX_CONCURRENCY: "4"
+      LOCAL_QUERY_FAST_WHO_ORDER: "true"
+      GRAPH_EDGE_TOKEN_SECRET: "${GRAPH_EDGE_TOKEN_SECRET:?set GRAPH_EDGE_TOKEN_SECRET}"
+      IATI_API_KEY: "${IATI_API_KEY:?set IATI_API_KEY}"
+      IATI_LIMITER_DB: "/iati-quota/quota.sqlite3"
+    volumes:
+      - loader-manifests:/manifests:ro
+      - "${UE_IATI_QUOTA_DIR:?set UE_IATI_QUOTA_DIR}:/iati-quota"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+volumes:
+  fuseki-data:
+    name: "${UE_FUSEKI_VOLUME:?set UE_FUSEKI_VOLUME}"
+  loader-manifests:
+    name: "${UE_MANIFESTS_VOLUME:?set UE_MANIFESTS_VOLUME}"
